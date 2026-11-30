@@ -1,0 +1,327 @@
+"""AI helpers: understand a business, write pitches and posts, answer growth questions.
+
+Every function has a template fallback, so the bot keeps working with no API key,
+when the API is down, or when a reply fails validation.
+Privacy: owners' phone numbers and buyers' numbers are never sent to the AI.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+from .catalog import BUSINESS_TYPES, BUYERS
+from .config import settings
+
+log = logging.getLogger(__name__)
+
+_client = None
+
+
+def _get_client():
+    global _client
+    if _client is None and settings.ai_enabled:
+        import anthropic
+
+        _client = anthropic.AsyncAnthropic(api_key=settings.anthropic_key, timeout=45.0, max_retries=1)
+    return _client
+
+
+SYSTEM = (
+    "You are Vyapar Sahayak, a friendly business helper for very small businesses in eastern Uttar Pradesh "
+    "(Deoria, Gorakhpur, Kushinagar). Write in simple, warm, respectful Hindi (Devanagari), the way a helpful "
+    "local person speaks; English words that shopkeepers use daily (order, rate, delivery, sample) are fine. "
+    "Be short and practical. Never invent facts, prices, certifications or customer names. Never promise income. "
+    "Never suggest spam, bulk messaging, fake reviews or misleading claims."
+)
+
+
+async def _ask(prompt: str, max_tokens: int = 1200, schema: dict | None = None) -> str | None:
+    client = _get_client()
+    if client is None:
+        return None
+    output_config: dict[str, Any] = {"effort": "low"}
+    if schema:
+        output_config["format"] = {"type": "json_schema", "schema": schema}
+    try:
+        resp = await client.messages.create(
+            model=settings.llm_model, max_tokens=max_tokens, system=SYSTEM,
+            messages=[{"role": "user", "content": prompt}], output_config=output_config,
+        )
+    except Exception as e:
+        log.warning("AI call failed: %s", e)
+        return None
+    if resp.stop_reason in ("refusal", "max_tokens"):
+        log.warning("AI stop_reason=%s", resp.stop_reason)
+        return None
+    text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
+    return text or None
+
+
+# ------------------------------------------------------------------ profiler
+PROFILE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary_hi": {"type": "string"},
+        "products": {"type": "array", "items": {"type": "string"}},
+        "buyer_types": {"type": "array", "items": {"type": "string", "enum": list(BUYERS)}},
+        "selling_points_hi": {"type": "array", "items": {"type": "string"}},
+        "growth_ideas_hi": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["summary_hi", "products", "buyer_types", "selling_points_hi", "growth_ideas_hi"],
+    "additionalProperties": False,
+}
+
+
+def template_profile(b: dict[str, Any]) -> dict[str, Any]:
+    bt = BUSINESS_TYPES.get(b.get("btype") or "other", BUSINESS_TYPES["other"])
+    products = [p.strip() for p in (b.get("products") or bt.example_products).replace("।", ",").split(",") if p.strip()]
+    buyers = b.get("buyer_types") or list(bt.buyers)
+    names = ", ".join(BUYERS[x].hi for x in buyers[:3] if x in BUYERS)
+    return {
+        "summary_hi": f"{b.get('biz_name') or 'आपका व्यापार'}: {bt.hi}, {b.get('town') or ''}। "
+                      f"मुख्य ग्राहक: {names}। {b.get('radius_km') or 10} किमी तक डिलीवरी।",
+        "products": products[:8],
+        "buyer_types": buyers,
+        "selling_points_hi": ["लोकल माल, ताज़ा सप्लाई", "छोटा ऑर्डर भी", "समय पर डिलीवरी"],
+        "growth_ideas_hi": [
+            "Google पर अपनी दुकान/यूनिट मुफ़्त में लिस्ट करें (Google Business Profile)",
+            "हर हफ्ते 5 नई दुकानों को सैंपल दें और 3 दिन बाद फ़ोन करें",
+            "पुराने ग्राहकों से पूछें: आपके जैसे और कौन दुकानदार माल ले सकते हैं?",
+        ],
+    }
+
+
+async def profile_business(b: dict[str, Any]) -> dict[str, Any]:
+    base = template_profile(b)
+    bt = BUSINESS_TYPES.get(b.get("btype") or "other", BUSINESS_TYPES["other"])
+    prompt = (
+        "Understand this small business from the owner's onboarding answers and return JSON.\n"
+        f"Business name: {b.get('biz_name')}\nType: {bt.hi}\nProducts (owner's words): {b.get('products')}\n"
+        f"Town: {b.get('town')}\nDelivers up to: {b.get('radius_km')} km\nSpare capacity: {b.get('capacity')}\n"
+        f"Buyers the owner selected: {b.get('buyer_types')}\n"
+        f"Allowed buyer_types ids: {', '.join(f'{k} ({v.hi})' for k, v in BUYERS.items())}\n"
+        "Rules: buyer_types = the owner's selections first, then at most 2 more ids that clearly also buy such "
+        "products locally, most likely first. products = clean short Hindi names. selling_points_hi = 3 short "
+        "honest points drawn only from the answers (no invented quality claims). growth_ideas_hi = 3 concrete "
+        "actions this owner can do this week without paying for ads. summary_hi = 1-2 sentences."
+    )
+    text = await _ask(prompt, schema=PROFILE_SCHEMA)
+    if not text:
+        return base
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return base
+    owner_first = [x for x in (b.get("buyer_types") or []) if x in BUYERS]
+    extra = [x for x in data.get("buyer_types", []) if x in BUYERS and x not in owner_first]
+    data["buyer_types"] = (owner_first + extra)[:7] or base["buyer_types"]
+    for k in ("products", "selling_points_hi", "growth_ideas_hi"):
+        data[k] = [s for s in data.get(k, []) if isinstance(s, str) and s.strip()][:8] or base[k]
+    return data
+
+
+# ------------------------------------------------------------------ pitch messages
+def template_pitch(b: dict[str, Any], buyer_type: str, lead_name: str | None) -> str:
+    prof = b.get("profile") or {}
+    products = ", ".join((prof.get("products") or [b.get("products") or "हमारा माल"])[:3])
+    hint = BUYERS[buyer_type].pitch_hint if buyer_type in BUYERS else ""
+    greet = f"नमस्ते {lead_name} जी," if lead_name else "नमस्ते जी,"
+    return (
+        f"{greet}\nमैं {b.get('biz_name') or 'हम'} ({b.get('town') or 'आपके पास'}) से बात कर रहा/रही हूँ। "
+        f"हम {products} बनाते/सप्लाई करते हैं। आपके यहाँ के लिए {hint}।\n"
+        f"क्या मैं एक बार सैंपल और रेट लेकर आ सकता/सकती हूँ? "
+        f"अगर अभी ज़रूरत नहीं है तो बता दीजिए, दोबारा मैसेज नहीं करेंगे। धन्यवाद 🙏"
+    )
+
+
+async def write_pitch(b: dict[str, Any], buyer_type: str, lead_name: str | None) -> str:
+    prof = b.get("profile") or {}
+    buyer = BUYERS.get(buyer_type)
+    prompt = (
+        "Write ONE short WhatsApp message (max 70 words, Hindi) that this small business owner will send "
+        "personally to a nearby business that might buy from them.\n"
+        f"Seller: {b.get('biz_name')}, {b.get('town')}. Products: {', '.join(prof.get('products', [])) or b.get('products')}\n"
+        f"Honest selling points: {'; '.join(prof.get('selling_points_hi', []))}\n"
+        f"Buyer type: {buyer.hi if buyer else buyer_type}. What this buyer cares about: {buyer.pitch_hint if buyer else ''}\n"
+        f"Buyer's shop name (may be empty): {lead_name or ''}\n"
+        "Must: greet politely, say who the seller is, one reason it helps this buyer, offer a free sample visit, "
+        "and end with an easy opt-out line saying we won't message again if not needed. No prices, no emojis "
+        "except one 🙏 at the end, no claims not given above. Output only the message."
+    )
+    text = await _ask(prompt, max_tokens=500)
+    if not text or len(text) > 900:
+        return template_pitch(b, buyer_type, lead_name)
+    return text
+
+
+# ------------------------------------------------------------------ posts / listings
+POST_KINDS = {
+    "group": "a post for a local WhatsApp or Facebook business/traders group (the owner posts it personally)",
+    "google": "a Google Business Profile description (max 600 characters) in Hindi with a short English line at the end",
+    "indiamart": "an IndiaMART / B2B listing: product title line, 4 bullet details, minimum order line",
+    "festival": "a short seasonal offer message for existing customers ahead of the next festival or wedding season",
+}
+
+
+def template_post(b: dict[str, Any], kind: str) -> str:
+    prof = b.get("profile") or {}
+    products = ", ".join((prof.get("products") or [b.get("products") or "हमारा माल"])[:5])
+    town = b.get("town") or ""
+    name = b.get("biz_name") or "हमारा व्यापार"
+    if kind == "google":
+        return (f"{name} — {town}। हम {products} बनाते और सप्लाई करते हैं। दुकानों, ढाबों और होटलों के लिए "
+                f"नियमित सप्लाई, छोटा ऑर्डर भी। {b.get('radius_km') or 10} किमी तक डिलीवरी।\n"
+                f"Local supplier of {products} in {town}.")
+    if kind == "indiamart":
+        return (f"{products} — {name}, {town}\n• लोकल बना माल\n• दुकान/होटल के लिए नियमित सप्लाई\n"
+                f"• {b.get('radius_km') or 10} किमी तक डिलीवरी\n• सैंपल उपलब्ध\nन्यूनतम ऑर्डर: बात करके तय करें")
+    if kind == "festival":
+        return (f"नमस्ते! त्योहार/शादी के सीज़न के लिए {products} का ऑर्डर पहले से बुक कर लीजिए, "
+                f"ताकि समय पर पक्की सप्लाई मिले। — {name}, {town}")
+    return (f"🙏 नमस्ते व्यापारी भाइयों-बहनों,\n{name} ({town}) से {products} की सप्लाई उपलब्ध है। "
+            f"दुकान, ढाबा, होटल के लिए नियमित माल, छोटा ऑर्डर भी। सैंपल के लिए मैसेज करें।")
+
+
+async def write_post(b: dict[str, Any], kind: str) -> str:
+    prof = b.get("profile") or {}
+    prompt = (
+        f"Write {POST_KINDS.get(kind, POST_KINDS['group'])} for this business.\n"
+        f"Business: {b.get('biz_name')}, {b.get('town')}. Products: {', '.join(prof.get('products', [])) or b.get('products')}\n"
+        f"Honest selling points: {'; '.join(prof.get('selling_points_hi', []))}\n"
+        f"Delivery radius: {b.get('radius_km')} km.\n"
+        "Simple Hindi. Do not invent prices, discounts, awards, certifications or customer names. "
+        "Do not include any phone number (the owner adds their own). Output only the text."
+    )
+    text = await _ask(prompt, max_tokens=700)
+    return text if text and len(text) < 1500 else template_post(b, kind)
+
+
+# ------------------------------------------------------------------ signboard scan
+SIGNBOARD_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "is_business_sign": {"type": "boolean"},
+        "name": {"type": "string"},
+        "phones": {"type": "array", "items": {"type": "string"}},
+        "buyer_type": {"type": "string", "enum": list(BUYERS) + ["unknown"]},
+        "address": {"type": "string"},
+    },
+    "required": ["is_business_sign", "name", "phones", "buyer_type", "address"],
+    "additionalProperties": False,
+}
+
+
+async def read_signboard(image_b64: str, media_type: str = "image/jpeg") -> dict[str, Any] | None:
+    """Read a shop signboard / visiting card photo. Returns None when AI is off or fails."""
+    client = _get_client()
+    if client is None:
+        return None
+    try:
+        resp = await client.messages.create(
+            model=settings.llm_model, max_tokens=800, system=SYSTEM,
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": SIGNBOARD_SCHEMA}},
+            messages=[{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
+                {"type": "text", "text": (
+                    "This is a photo of a shop signboard, shop front, bill or visiting card in eastern UP. "
+                    "Extract the business name (as written, Hindi or English), every phone number shown, the "
+                    "address/area if written, and which buyer_type id fits the shop best: "
+                    + ", ".join(f"{k} ({v.hi})" for k, v in BUYERS.items())
+                    + ". If it is not a business sign or card (e.g. a person's photo), set is_business_sign=false "
+                    "and leave the other fields empty. Copy only what is visible; never guess a number.")},
+            ]}],
+        )
+        text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
+        return json.loads(text)
+    except Exception as e:
+        log.warning("signboard read failed: %s", e)
+        return None
+
+
+# ------------------------------------------------------------------ Phase 2: hisaab entries
+ENTRY_KINDS = ["opening_stock", "stock_in", "sale", "udhaar_given", "udhaar_paid", "udhaar_taken"]
+ENTRIES_SCHEMA = {
+    "type": "object",
+    "properties": {"entries": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ENTRY_KINDS},
+            "item": {"type": "string"},
+            "qty": {"type": "number"},
+            "unit": {"type": "string", "enum": ["kg", "packet", "bori", "piece", "dozen", "litre", "gram", ""]},
+            "party": {"type": "string"},
+            "amount": {"type": "number"},
+            "days": {"type": "integer"},
+        },
+        "required": ["kind", "item", "qty", "unit", "party", "amount", "days"],
+        "additionalProperties": False,
+    }}},
+    "required": ["entries"],
+    "additionalProperties": False,
+}
+
+ENTRY_RULES = (
+    "Extract the owner's business records as entries. kinds: opening_stock (current stock count), stock_in (made "
+    "or received goods), sale (goods sold; party = buyer if named), udhaar_given (owner gave credit: party owes "
+    "owner money; days = credit period if said), udhaar_paid (party paid back owner), udhaar_taken (owner took "
+    "credit from party). Item names in short Hindi (Devanagari), e.g. haldi -> हल्दी. A credit sale gives two "
+    "entries: sale + udhaar_given. Use 0 / empty string for anything not said; never invent quantities, amounts "
+    "or names. If nothing is a record, return an empty list."
+)
+
+
+def _entries_from(text: str | None) -> list[dict[str, Any]] | None:
+    if not text:
+        return None
+    try:
+        raw = json.loads(text).get("entries", [])
+    except json.JSONDecodeError:
+        return None
+    out = []
+    for e in raw:
+        out.append({k: (v if v not in (0, "", None) else None) for k, v in e.items()} | {"kind": e["kind"]})
+    return out
+
+
+async def parse_entries(text: str, opening: bool = False) -> list[dict[str, Any]] | None:
+    hint = " This message lists CURRENT stock: use opening_stock." if opening else ""
+    return _entries_from(await _ask(f"{ENTRY_RULES}{hint}\n\nOwner said: {text}", max_tokens=1500,
+                                    schema=ENTRIES_SCHEMA))
+
+
+async def read_ledger_image(image_b64: str, media_type: str = "image/jpeg") -> list[dict[str, Any]] | None:
+    """Photo of a bahi-khata page, bill book or stock list -> entries."""
+    client = _get_client()
+    if client is None:
+        return None
+    try:
+        resp = await client.messages.create(
+            model=settings.llm_model, max_tokens=2000, system=SYSTEM,
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": ENTRIES_SCHEMA}},
+            messages=[{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
+                {"type": "text", "text": "This is a photo of a small Indian business's register page, bill or "
+                                         "stock list (often handwritten Hindi). " + ENTRY_RULES +
+                                         " Only include rows you can read clearly."},
+            ]}],
+        )
+        return _entries_from("".join(b.text for b in resp.content if getattr(b, "type", "") == "text"))
+    except Exception as e:
+        log.warning("ledger image read failed: %s", e)
+        return None
+
+
+# ------------------------------------------------------------------ free-form advice
+async def advise(b: dict[str, Any] | None, question: str) -> str:
+    prof = (b or {}).get("profile") or {}
+    prompt = (
+        f"Owner's business: {prof.get('summary_hi') or (b or {}).get('biz_name') or 'unknown'}\n"
+        f"Owner asks (may be Hindi or Hinglish): {question}\n"
+        "Answer in at most 6 short lines of simple Hindi with concrete, low-cost steps for this week. "
+        "If it needs a professional (tax, legal, loan), say so and suggest asking the JECP team. "
+        "If the question is unrelated to their business, gently steer back."
+    )
+    text = await _ask(prompt, max_tokens=600)
+    return text or ("अभी जवाब नहीं दे पा रहे। आप 'नए ग्राहक' दबाकर आज के ग्राहक देख सकते हैं, "
+                    "या JECP टीम से सीधे बात कर सकते हैं।")
