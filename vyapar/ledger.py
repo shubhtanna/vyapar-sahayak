@@ -70,7 +70,10 @@ CREATE TABLE IF NOT EXISTS udhaar (
 
 DEFAULT_CREDIT_DAYS = 30
 UNIT_HI = {"kg": "किलो", "packet": "पैकेट", "bori": "बोरी", "piece": "पीस", "dozen": "दर्जन", "litre": "लीटर",
-           "gram": "ग्राम", "": ""}
+           "gram": "ग्राम", "quintal": "क्विंटल", "ton": "टन", "box": "डिब्बा", "pair": "जोड़ी", "set": "सेट",
+           "bottle": "बोतल", "tin": "टीन", "meter": "मीटर", "feet": "फीट", "sqft": "वर्ग फीट", "roll": "रोल",
+           "sheet": "शीट", "bundle": "बंडल", "": ""}
+UNIT_KEYS = [k for k in UNIT_HI if k]
 
 
 def init(db: DB) -> None:
@@ -122,6 +125,8 @@ def clean_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Drop entries that can't be saved safely (missing item/party/amount)."""
     ok = []
     for e in entries or []:
+        if not isinstance(e, dict):
+            continue
         k = e.get("kind")
         qty = e.get("qty")
         amt = e.get("amount")
@@ -158,10 +163,26 @@ def describe(e: dict[str, Any]) -> str:
 
 
 # ------------------------------------------------------------------ saving
-def apply(db: DB, user_id: int, entries: list[dict[str, Any]], source: str = "text") -> list[str]:
-    """Save confirmed entries. Returns warnings in Hindi (e.g. stock went below zero)."""
+def new_batch() -> str:
+    """Sortable by creation time (nanoseconds + a per-process counter), so '/undo' always picks the latest."""
+    import itertools
+    import time
+
+    global _BATCH_SEQ
+    try:
+        _BATCH_SEQ
+    except NameError:
+        _BATCH_SEQ = itertools.count()
+    return f"{time.time_ns():020d}{next(_BATCH_SEQ) % 1_000_000:06d}"
+
+
+def apply(db: DB, user_id: int, entries: list[dict[str, Any]], source: str = "text",
+          batch: str | None = None) -> list[str]:
+    """Save confirmed entries as one batch (so the owner can undo them together).
+    Returns warnings in Hindi (e.g. stock went below zero)."""
     warnings: list[str] = []
     ts = now()
+    batch = batch or new_batch()
     with db.tx() as c:
         for e in clean_entries(entries):
             k = e["kind"]
@@ -181,28 +202,58 @@ def apply(db: DB, user_id: int, entries: list[dict[str, Any]], source: str = "te
                                     f"'शुरुआती स्टॉक' दोबारा बता दें।")
                     new_stock = 0
                 c.execute("UPDATE items SET stock=?, updated_at=? WHERE id=?", (new_stock, ts, it["id"]))
-                c.execute("""INSERT INTO stock_moves (user_id, item_id, qty, kind, party_id, amount, source, at)
-                             VALUES (?,?,?,?,?,?,?,?)""",
-                          (user_id, it["id"], delta, mk, party["id"] if party else None, e.get("amount"), source, ts))
+                c.execute("""INSERT INTO stock_moves (user_id, item_id, qty, kind, party_id, amount, source, at,
+                             batch, applied) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                          (user_id, it["id"], delta, mk, party["id"] if party else None, e.get("amount"), source, ts,
+                           batch, new_stock - it["stock"]))
             elif k in ("udhaar_given", "udhaar_taken"):
                 party = _party(db, user_id, e["party"], e.get("phone"),
                                "customer" if k == "udhaar_given" else "supplier")
                 days = int(e.get("days") or DEFAULT_CREDIT_DAYS)
-                c.execute("""INSERT INTO udhaar (user_id, party_id, direction, amount, given_on, due_on, source)
-                             VALUES (?,?,?,?,?,?,?)""",
+                c.execute("""INSERT INTO udhaar (user_id, party_id, direction, amount, given_on, due_on, source, batch)
+                             VALUES (?,?,?,?,?,?,?,?)""",
                           (user_id, party["id"], "given" if k == "udhaar_given" else "taken", int(e["amount"]),
-                           today().isoformat(), (today() + timedelta(days=days)).isoformat(), source))
+                           today().isoformat(), (today() + timedelta(days=days)).isoformat(), source, batch))
             elif k == "udhaar_paid":
                 party = _party(db, user_id, e["party"], e.get("phone"))
-                left = settle(db, user_id, party["id"], int(e["amount"]))
+                left = settle(db, user_id, party["id"], int(e["amount"]), batch=batch)
                 if left > 0:
                     warnings.append(f"ℹ️ {party['name']} पर {rupees(left)} का कोई खुला उधार दर्ज नहीं था, इसलिए "
                                     f"यह रकम कहीं नहीं जोड़ी। अगर उधार पहले दिया था तो पहले वह लिखें।")
-    db.log(user_id, "hisaab_saved", {"n": len(entries), "source": source})
+    db.log(user_id, "hisaab_saved", {"n": len(entries), "source": source, "batch": batch})
     return warnings
 
 
-def settle(db: DB, user_id: int, party_id: int, amount: int) -> int:
+def undo(db: DB, user_id: int, batch: str | None = None) -> int:
+    """Reverse one saved batch (default: the most recent one). Returns how many records were reversed."""
+    c = db._conn
+    if batch is None:
+        r = c.execute("""SELECT batch FROM (SELECT batch, at FROM stock_moves WHERE user_id=? AND batch IS NOT NULL
+                         UNION ALL SELECT batch, given_on AS at FROM udhaar WHERE user_id=? AND batch IS NOT NULL
+                         UNION ALL SELECT batch, at FROM udhaar_payments WHERE user_id=? AND batch IS NOT NULL)
+                         ORDER BY batch DESC LIMIT 1""", (user_id, user_id, user_id)).fetchone()
+        if not r:
+            return 0
+        batch = r[0]
+    n = 0
+    with db.tx():
+        for m in c.execute("SELECT * FROM stock_moves WHERE user_id=? AND batch=?", (user_id, batch)).fetchall():
+            applied = m["applied"] if m["applied"] is not None else m["qty"]
+            c.execute("UPDATE items SET stock=MAX(0, stock-?), updated_at=? WHERE id=?", (applied, now(), m["item_id"]))
+            c.execute("DELETE FROM stock_moves WHERE id=?", (m["id"],))
+            n += 1
+        for p in c.execute("SELECT * FROM udhaar_payments WHERE user_id=? AND batch=?", (user_id, batch)).fetchall():
+            if p["udhaar_id"]:
+                c.execute("UPDATE udhaar SET paid=MAX(0, paid-?), status='open' WHERE id=?", (p["amount"], p["udhaar_id"]))
+            c.execute("DELETE FROM udhaar_payments WHERE id=?", (p["id"],))
+            n += 1
+        cur = c.execute("DELETE FROM udhaar WHERE user_id=? AND batch=?", (user_id, batch))
+        n += cur.rowcount
+    db.log(user_id, "hisaab_undone", {"batch": batch, "n": n})
+    return n
+
+
+def settle(db: DB, user_id: int, party_id: int, amount: int, batch: str | None = None) -> int:
     """Apply a payment to the oldest open udhaar first. Returns any amount left over."""
     c = db._conn
     for r in c.execute("""SELECT * FROM udhaar WHERE user_id=? AND party_id=? AND direction='given' AND status='open'
@@ -214,8 +265,8 @@ def settle(db: DB, user_id: int, party_id: int, amount: int) -> int:
         amount -= pay
         status = "paid" if pay == due else "open"
         c.execute("UPDATE udhaar SET paid=paid+?, status=? WHERE id=?", (pay, status, r["id"]))
-        c.execute("INSERT INTO udhaar_payments (user_id, party_id, amount, at) VALUES (?,?,?,?)",
-                  (user_id, party_id, pay, now()))
+        c.execute("INSERT INTO udhaar_payments (user_id, party_id, amount, at, batch, udhaar_id) VALUES (?,?,?,?,?,?)",
+                  (user_id, party_id, pay, now(), batch or new_batch(), r["id"]))
     return amount
 
 

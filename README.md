@@ -2,11 +2,11 @@
 
 **Phase 1 — नए ग्राहक (new buyers)** · **Phase 2 — रोज़ का हिसाब (stock, restock, udhaar by voice/photo/text)** · **Phase 2.1 — suppliers, family sharing, weekly profit** · **Phase 3 — पैसे का रास्ता (business passport, loan consent, Plus plan, JECP admin)**
 
-Guides (features, keys, what's tested, user journeys): [Phase 1](docs/PHASE1_GUIDE.md) · [Phase 2](docs/PHASE2_GUIDE.md) · [Phase 2.1 + 3](docs/PHASE3_GUIDE.md) · [Product plan](docs/PRODUCT_PLAN.md)
+Guides (features, keys, what's tested, user journeys): [Phase 1](docs/PHASE1_GUIDE.md) · [Phase 2](docs/PHASE2_GUIDE.md) · [Phase 2.1 + 3](docs/PHASE3_GUIDE.md) · [Product plan](docs/PRODUCT_PLAN.md) · **[Adoption & testing (survey-based)](docs/ADOPTION_AND_TESTING.md)**
 
 Unit economics at 1,000 / 10,000 businesses: `.venv\Scripts\python tools\unit_economics.py`
 
-43 automated tests: `.venv\Scripts\python -m pytest`
+120 automated tests: `.venv\Scripts\python -m pytest`
 
 A Hindi Telegram helper for small B2B sellers in Purvanchal (masala, namkeen, bakery, gur, dairy, handicraft…).
 It understands the business in a 2-minute button onboarding, then **every morning shows 5 nearby businesses
@@ -43,19 +43,24 @@ Try it without Telegram: `.venv\Scripts\python simulate_hisaab.py`
 
 ## Setup (Windows, 10 minutes)
 
-1. On Telegram, open **@BotFather** → `/newbot` → copy the token.
-2. In this folder:
+**Two bots, one OpenAI key.** Step-by-step with screenshots-in-words: [docs/SETUP_KEYS.md](docs/SETUP_KEYS.md)
+
+1. On Telegram, open **@BotFather** → `/newbot` **twice** → copy both tokens (one for Phase 1, one for Phase 2).
+2. In this folder (skip `copy` if `.env` already exists):
    ```powershell
    python -m venv .venv
    .venv\Scripts\pip install -r requirements.txt
    copy .env.example .env
    ```
-3. Open `.env`, paste the token into `TELEGRAM_BOT_TOKEN`. Optionally add `ANTHROPIC_API_KEY` (AI) and `GOOGLE_PLACES_API_KEY` (better shop data).
-4. Run:
+3. Open `D:\VyaparSahayak\.env` and fill in:
+   - `TELEGRAM_BOT_TOKEN_PHASE1=` Phase 1 bot token (नए ग्राहक)
+   - `TELEGRAM_BOT_TOKEN_PHASE2=` Phase 2 bot token (हिसाब + 💼 खाता)
+   - `OPENAI_API_KEY=` used for all AI text, photo reading **and** voice notes
+4. Run both bots with one command (`--phase 1` or `--phase 2` runs just one):
    ```powershell
    .venv\Scripts\python run_bot.py
    ```
-5. Open your bot in Telegram and send `/start`.
+5. Open each bot in Telegram and send `/start`. Registering once in either bot is enough — both share the same data.
 
 Try it without Telegram: `.venv\Scripts\python simulate.py --btype namkeen --town Gorakhpur`
 Run tests: `.venv\Scripts\python -m pytest`
@@ -66,7 +71,8 @@ Run tests: `.venv\Scripts\python -m pytest`
 vyapar/
   catalog.py   13 business types → 14 buyer types (Hindi labels, map tags, search phrase, pitch angle)
   leads.py     OpenStreetMap (3 mirrors) + Google Places + shared directory → dedupe → score
-  ai.py        Claude: business profile, pitch, posts, signboard reading, advice — every one has a Hindi template fallback
+  ai.py        OpenAI (default) or Claude: business profile, pitch, posts, signboard/register photos, hisaab reading,
+               advice — every one has a Hindi template / rule-based fallback
   services.py  onboarding, daily leads with cap, shop saving, funnel
   db.py        SQLite: businesses, leads, shared directory, do-not-contact, events (metrics for the 60-day test)
   bot.py       Telegram handlers and daily jobs

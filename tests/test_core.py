@@ -46,7 +46,7 @@ def test_is_mobile():
 def test_overpass_query_and_parse():
     buyers = buyers_for("masala")
     q = build_overpass_query(*DEORIA, 10, buyers)
-    assert 'nwr["shop"="convenience"](around:10000,26.5024,83.7791);' in q
+    assert 'nwr["shop"~"^(convenience|supermarket|general|grocery|variety_store|wholesale)$"](around:10000,26.5024,83.7791);' in q
     parsed = parse_overpass(OVERPASS_FIXTURE, buyers)
     ids = {p["source_id"] for p in parsed}
     assert "node/4" not in ids  # bank is not a buyer
@@ -148,3 +148,17 @@ def test_scanned_shop_joins_shared_directory_and_other_owners_leads():
     rows = search_directory(db.directory_near(*DEORIA, 10), ["kirana", "sweets"])
     ranked = score_leads(rows, *DEORIA, 10, ["kirana", "sweets"])
     assert ranked and ranked[0]["name"] == "Laxmi Sweets" and ranked[0]["source"] == "local"
+
+
+def test_web_leads_without_coordinates_are_kept_and_deduped():
+    osm = {"source": "osm", "source_id": "n/1", "name": "Momentz", "buyer_type": "gift", "phone": "+919818683000",
+           "address": None, "lat": 26.505, "lon": 83.78}
+    web_dup = {"source": "web", "source_id": "w1", "name": "Momentz", "buyer_type": "gift",
+               "phone": "+919818683000", "address": "Sector 20", "lat": None, "lon": None}
+    web_new = {"source": "web", "source_id": "w2", "name": "Gupta Garments", "buyer_type": "clothes",
+               "phone": "+919811530016", "address": "Sector 20", "lat": None, "lon": None}
+    ranked = score_leads([web_dup, web_new, osm], *DEORIA, 10, ["gift", "clothes"])
+    assert [(r["source"], r["name"]) for r in ranked] == [("osm", "Momentz"), ("web", "Gupta Garments")]
+    assert ranked[1]["distance_km"] is None and "इंटरनेट" in ranked[1]["reason"]
+    assert "इंटरनेट पर मिली" in services.lead_card(ranked[1])
+    assert "Gupta%20Garments" in services.map_link(None, None, "Gupta Garments", "Sector 20")

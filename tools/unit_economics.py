@@ -20,7 +20,7 @@ SCENARIOS = {
         "csr_onboarding_grant": 300,    # ₹ one-time per new active business (CSR/government programme)
         "new_actives_per_month": 100,
         # variable cost per active business per month
-        "ai": 2,                        # Claude Haiku 5.5 at ~30 entries + pitches/month (token maths in PHASE3_GUIDE)
+        "ai": 5,                        # OpenAI gpt-5-mini at ~30 entries + pitches/month (token maths in PHASE3_GUIDE)
         "voice": 8,                     # speech-to-text, ~half of users, ~15 min/month (price NOT verified)
         "sakhi_support": 30,            # one Sakhi (₹6,000/month) supports ~200 active shops
         "sakhi_onboarding": 100,        # ₹ one-time per shop still active at day 30
@@ -31,7 +31,7 @@ SCENARIOS = {
     10_000: {
         "plus_share": 0.12, "loan_share_per_month": 0.02, "avg_loan": 50_000, "lender_fee": 0.015,
         "csr_onboarding_grant": 300, "new_actives_per_month": 700,
-        "ai": 2, "voice": 8, "sakhi_support": 15, "sakhi_onboarding": 100,
+        "ai": 5, "voice": 8, "sakhi_support": 15, "sakhi_onboarding": 100,
         "team": 400_000, "infra": 15_000,
     },
 }

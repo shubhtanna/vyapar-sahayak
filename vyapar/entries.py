@@ -18,15 +18,108 @@ from .leads import normalize_phone
 
 HI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 
+# ---------------------------------------------------------------- number words -> digits
+_HI_1_99 = ("एक दो तीन चार पाँच छह सात आठ नौ दस ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस बीस "
+            "इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस "
+            "छत्तीस सैंतीस अड़तीस उनतालीस चालीस इकतालीस बयालीस तैंतालीस चवालीस पैंतालीस छियालीस सैंतालीस "
+            "अड़तालीस उनचास पचास इक्यावन बावन तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ साठ इकसठ बासठ "
+            "तिरसठ चौंसठ पैंसठ छियासठ सड़सठ अड़सठ उनहत्तर सत्तर इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर "
+            "छिहत्तर सतहत्तर अठहत्तर उन्यासी अस्सी इक्यासी बयासी तिरासी चौरासी पचासी छियासी सत्तासी अट्ठासी "
+            "नवासी नब्बे इक्यानवे बानवे तिरानवे चौरानवे पचानवे छियानवे सत्तानवे अट्ठानवे निन्यानवे").split()
+NUM_WORDS: dict[str, float] = {w: i + 1 for i, w in enumerate(_HI_1_99)}
+NUM_WORDS.update({  # spelling variants and Hinglish
+    "पांच": 5, "छः": 6, "छे": 6, "छह": 6, "पन्द्रह": 15, "सत्तरह": 17, "अठ्ठारह": 18, "पचीस": 25,
+    "ek": 1, "do": 2, "teen": 3, "tin": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5, "chhe": 6, "chhah": 6,
+    "che": 6, "saat": 7, "sat": 7, "aath": 8, "aat": 8, "nau": 9, "das": 10, "gyarah": 11, "barah": 12, "baarah": 12,
+    "terah": 13, "chaudah": 14, "pandrah": 15, "solah": 16, "satrah": 17, "atharah": 18, "unnis": 19, "bees": 20,
+    "pachees": 25, "pachchis": 25, "tees": 30, "pentees": 35, "chalees": 40, "chalis": 40, "pachaas": 50,
+    "pachas": 50, "saath": 60, "sattar": 70, "assi": 80, "nabbe": 90,
+})
+FRACTIONS = {"डेढ़": 1.5, "डेढ": 1.5, "dedh": 1.5, "ढाई": 2.5, "dhai": 2.5, "आधा": 0.5, "आधी": 0.5, "aadha": 0.5,
+             "adha": 0.5, "aadhi": 0.5}
+MODIFIERS = {"साढ़े": 0.5, "साढे": 0.5, "sadhe": 0.5, "saadhe": 0.5, "सवा": 0.25, "sawa": 0.25, "पौने": -0.25,
+             "paune": -0.25}
+MULTIPLIERS = {"सौ": 100, "sau": 100, "हज़ार": 1000, "हजार": 1000, "hazar": 1000, "hazaar": 1000, "hajar": 1000,
+               "लाख": 100000, "lakh": 100000, "lac": 100000, "करोड़": 10_000_000, "crore": 10_000_000}
+# words that are also everyday verbs/words: only numbers when a multiplier, unit or number follows
+AMBIGUOUS = {"दो", "do", "एक", "ek", "saath", "sat", "tin", "che", "aat", "das"}
+
+
+def words_to_digits(text: str) -> str:
+    """'दो हज़ार पाँच सौ' -> '2500', 'साढ़े तीन सौ' -> '350', 'डेढ़ किलो' -> '1.5 किलो', 'do hazaar' -> '2000'.
+    Digits mixed with words work too: '5 हज़ार' -> '5000'."""
+    toks = text.split()
+    out: list[str] = []
+    i = 0
+
+    def is_numeric(tok: str) -> bool:
+        t = tok.lower().strip(",.।")
+        return t in NUM_WORDS or t in MULTIPLIERS or t in FRACTIONS or t in MODIFIERS or \
+            bool(re.fullmatch(r"\d+(\.\d+)?", t))
+
+    while i < len(toks):
+        t = toks[i].lower().strip(",.।")
+        nxt = toks[i + 1].lower().strip(",.।") if i + 1 < len(toks) else ""
+        starts = t in FRACTIONS or t in MODIFIERS or \
+            (t in NUM_WORDS and (t not in AMBIGUOUS or is_numeric(nxt) or re.match(UNIT_HINT, nxt or "x"))) or \
+            (re.fullmatch(r"\d+(\.\d+)?", t) is not None and nxt in MULTIPLIERS)
+        if not starts:
+            out.append(toks[i])
+            i += 1
+            continue
+        total, cur, mod, used = 0.0, 0.0, 0.0, False
+        while i < len(toks):
+            t = toks[i].lower().strip(",.।")
+            if t in MODIFIERS and not used:
+                mod = MODIFIERS[t]
+            elif t in FRACTIONS and cur == 0:
+                cur, used = FRACTIONS[t], True
+            elif t in NUM_WORDS and (cur == 0 or cur >= 100):
+                cur, used = cur + NUM_WORDS[t] + mod, True
+                mod = 0.0
+            elif re.fullmatch(r"\d+(\.\d+)?", t) and cur == 0 and not used:
+                cur, used = float(t), True
+            elif t in MULTIPLIERS and (used or mod):
+                m = MULTIPLIERS[t]
+                if cur == 0 and mod:  # "सवा सौ" = 1.25 x 100
+                    cur, mod = 1 + mod, 0.0
+                if m == 100:
+                    cur = (cur or 1) * 100
+                else:
+                    total += (cur or 1) * m
+                    cur = 0.0
+                used = True
+            else:
+                break
+            i += 1
+        n = total + cur
+        out.append(str(int(n)) if n == int(n) else f"{n:g}")
+    return " ".join(out)
+
+
 UNITS = [
-    ("kg", r"kg|kgs|किलो|के\.?जी\.?|kilo"),
-    ("packet", r"packets?|pkts?|पैकेट|पेकेट|पाकेट"),
-    ("bori", r"bori|बोरी|बोरा|bag"),
-    ("piece", r"pieces?|pcs|पीस|नग"),
-    ("dozen", r"dozen|दर्जन"),
-    ("litre", r"litres?|liters?|ltr|लीटर"),
+    ("kg", r"kg|kgs|किलो|के\.?जी\.?|kilo|kilogram"),
+    ("quintal", r"quintal|क्विंटल|कुंतल|kuntal"),
+    ("ton", r"tons?|tonne|टन"),
     ("gram", r"grams?|gm|ग्राम"),
+    ("packet", r"packets?|pkts?|पैकेट|पेकेट|पाकेट"),
+    ("bori", r"bori|बोरी|बोरा|bags?|बैग|bora"),
+    ("box", r"box(?:es)?|डिब्बा|डिब्बे|डब्बा|डब्बे|dibba|dibbe|carton|कार्टन|peti|पेटी"),
+    ("piece", r"pieces?|pcs|nos|पीस|नग|piece"),
+    ("dozen", r"dozen|दर्जन|darjan"),
+    ("pair", r"pairs?|जोड़ी|जोड़े|jodi|jode"),
+    ("set", r"sets?|सेट"),
+    ("litre", r"litres?|liters?|ltr|लीटर"),
+    ("bottle", r"bottles?|बोतल|botal"),
+    ("tin", r"tins?|टीन|कनस्तर"),
+    ("meter", r"meters?|metres?|mtr|मीटर"),
+    ("feet", r"feet|ft|foot|फीट|फुट"),
+    ("sqft", r"sq\.?\s?ft|sqft|वर्ग\s?फीट"),
+    ("roll", r"rolls?|रोल"),
+    ("sheet", r"sheets?|शीट"),
+    ("bundle", r"bundles?|बंडल|गट्ठर|gatthar"),
 ]
+UNIT_HINT = r"^(?:" + "|".join(p for _, p in UNITS) + r"|दिन|din|रुपये|rupaye|rs|₹)"
 UNIT_RE = "|".join(f"(?P<u_{k}>{p})" for k, p in UNITS)
 END = r"(?=$|[\s,।.!?])"
 
@@ -34,9 +127,9 @@ KW = {
     "udhaar": r"उधार|उधारी|udhaa?r|udhari|baaki|बाकी|बकाया|credit",
     "paid": r"दिए|दिया|दी|जमा|वापस|लौटाए|लौटाया|चुकाए|चुकाया|मिल\s*गए|मिले|diye|diya|jama|wapas|wapis|vapas|"
             r"lautaye|chukaye|chukaya|paid|mil\s*gaye|mile",
-    "taken": r"लिया|लिए|liya|liye|lia",
+    "taken": r"लिया|लिए|उठाया|उठाए|liya|liye|lia|uthaya|uthaye",
     "sale": r"बेचा|बेचे|बेची|बिका|बिके|बिकी|बिक्री|becha|beche|bechi|bika|bike|biki|sold|sale",
-    "stock_in": r"बनाया|बनाए|बनाई|बना|बने|आया|आए|आई|आयी|खरीदा|खरीदे|लाया|लाए|मंगाया|मँगाया|banaya|banaye|"
+    "stock_in": r"बनाया|बनाए|बनाई|बना|बने|आया|आए|आई|आयी|खरीदा|खरीदे|लाया|लाए|मंगाया|मँगाया|तैयार|पिसा|पीसा|banaya|banaye|taiyar|pisa|"
                 r"banai|bana|bane|aaya|aaye|aya|kharida|kharide|laya|laye|mangaya|bought|made",
 }
 STOP = set("""आज कल का की के में से और ने को है था थे हैं भी तो एक माल रुपये रुपए रु वापस उधार दिन दिए दिया
@@ -152,6 +245,11 @@ def parse_clause(text: str, opening: bool = False) -> list[dict[str, Any]]:
             qty, t = _num(m.group(1)), t[:m.start()] + " " + t[m.end():]
     if qty is None:
         return []
+    if amount is None and (_has("sale", t) or _has("stock_in", t)):
+        # "3 सेट सोफा बेचा 45000" — a second plain number in a sale/purchase is its price
+        m = re.search(r"(?<![\d.])(\d[\d,]*)" + END, t)
+        if m:
+            amount, t = int(_num(m.group(1))), t[:m.start()] + " " + t[m.end():]
     if _has("sale", t):
         party, t2 = _party_before("को|ko", t)
         return [{"kind": "sale", "item": _item_name(t2), "qty": qty, "unit": unit, "party": party, "amount": amount}]
@@ -164,16 +262,17 @@ def parse_clause(text: str, opening: bool = False) -> list[dict[str, Any]]:
 
 def parse(text: str, opening: bool = False) -> list[dict[str, Any]]:
     """Split a message into clauses and read each."""
+    text = text.translate(HI_DIGITS)
     # split on commas too, except inside numbers like 1,500
     parts = re.split(r"\n|[;।]|(?<!\d),|,(?!\d{2,3}(?!\d))|\s(?:और|aur|tatha|फिर|phir)\s", text)
     out: list[dict[str, Any]] = []
     for p in parts:
         if p.strip():
-            out += parse_clause(p, opening=opening)
+            out += parse_clause(words_to_digits(p), opening=opening)
     return out
 
 
 def looks_like_entry(text: str) -> bool:
-    t = " " + text.translate(HI_DIGITS) + " "
+    t = " " + words_to_digits(text.translate(HI_DIGITS)) + " "
     return bool(re.search(r"\d", t)) and any(_has(k, t) for k in ("udhaar", "sale", "stock_in")) or \
         (bool(re.search(r"\d", t)) and _has("paid", t) and re.search(r"\s(?:ने|ne)\s", t, re.I) is not None)

@@ -68,7 +68,7 @@ Phase 2 must prove: entries on 4+ days a week by ≥40% of Phase 2 users (the bu
 | Piece | Choice | Why |
 | --- | --- | --- |
 | Voice → text (Hindi/Bhojpuri-accented) | Pluggable: Sarvam AI speech API, or OpenAI Whisper, or Google Speech-to-Text | Test all three on 20 real voice notes from Deoria; pick by accuracy, then cost |
-| Photo → data (register page, bill, shelf) | Claude vision with a fixed JSON schema (same pattern as the signboard scan already built) | One model for text + images; works on handwritten Hindi |
+| Photo → data (register page, bill, shelf) | OpenAI vision (default; Claude optional) with a fixed JSON schema (same pattern as the signboard scan already built) | One model for text + images; works on handwritten Hindi |
 | Understanding the entry | AI turns "Ramesh ko 2000 udhaar, 30 din" into `{type: udhaar, party: Ramesh, amount: 2000, due_in_days: 30}` and **reads it back for a 1-tap confirm** | Owner trust: nothing is saved without "✅ सही है" |
 | New tables | `items`, `stock_moves`, `parties` (customers/suppliers), `udhaar_entries`, `reminders` | Same SQLite file; buyers from Phase 1 become `parties` automatically |
 | Restock intelligence | Days-of-stock = current stock ÷ average daily sales (last 14 days); alert below lead time + 2 days | Simple, explainable; ML only once data exists |

@@ -15,12 +15,19 @@ from .ledger import UNIT_HI, rupees
 BTN_WRITE, BTN_BOOK = "📒 हिसाब लिखें", "📦 स्टॉक / उधार"
 
 WRITE_HELP = (
-    "📒 *आज का हिसाब बताइए* — जैसे आप डायरी में लिखते हैं:\n\n"
-    "🎙️ *बोलकर* (voice note) · ⌨️ *लिखकर* · 📸 *रजिस्टर/बिल की फ़ोटो*\n\n"
-    "उदाहरण:\n• `आज 30 पैकेट हल्दी बनाया`\n• `20 पैकेट मिर्च बेचा 1200 रुपये`\n"
-    "• `रमेश को 2000 उधार 30 दिन`\n• `सुरेश ने 500 वापस दिए`\n\n"
-    "हम पढ़कर आपको दिखाएँगे — ✅ दबाने पर ही सेव होगा।"
+    "📒 *आज का हिसाब बताइए* — आपकी डायरी जैसी है वैसी ही रहे:\n\n"
+    "📸 *सबसे आसान: आज के डायरी के पन्ने की फ़ोटो भेज दीजिए* — हम पढ़ लेंगे\n"
+    "🎙️ या *बोलकर* (voice note) · ⌨️ या *लिखकर*\n\n"
+    "उदाहरण:\n• `आज 30 पैकेट हल्दी बनाया`\n• `12 डिब्बे टाइल्स बेचे छह हज़ार`\n"
+    "• `रमेश को दो हज़ार उधार तीस दिन`\n• `सुरेश ने 500 वापस दिए`\n\n"
+    "हम पढ़कर आपको दिखाएँगे — ✅ दबाने पर ही सेव होगा, ग़लत हो तो ↩️ से वापस।"
 )
+
+
+async def undo_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    n = ledger.undo(_db(), owner_uid(update))
+    await update.message.reply_text("↩️ आख़िरी सेव किया हिसाब वापस ले लिया।" if n else "वापस लेने को कोई हिसाब नहीं है।",
+                                    reply_markup=_menu(ctx))
 OPENING_HELP = ("➕ अभी आपके पास कौन-सा माल कितना है? एक बार में सब बताइए (बोलकर, लिखकर या फ़ोटो):\n"
                 "`हल्दी 40 पैकेट, मिर्च 25 पैकेट, धनिया 10 किलो`")
 
@@ -31,10 +38,10 @@ def _db():
     return bot.db
 
 
-def _menu():
+def _menu(ctx):
     from . import bot
 
-    return bot.MENU
+    return bot.menu(ctx)
 
 
 # ------------------------------------------------------------------ entry -> confirm -> save
@@ -62,6 +69,11 @@ async def handle_entry_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text
 async def on_entry_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     await q.answer()
+    if q.data.startswith("en:undo:"):
+        n = ledger.undo(_db(), owner_uid(update), q.data.split(":", 2)[2])
+        await q.edit_message_text("↩️ यह हिसाब वापस ले लिया गया — स्टॉक और उधार पहले जैसे हो गए।" if n else
+                                  "यह हिसाब पहले ही वापस लिया जा चुका है।")
+        return
     pending = ctx.user_data.pop("pending_entries", None)
     if not pending:
         await q.edit_message_text("यह हिसाब पहले ही सेव या रद्द हो चुका है।")
@@ -70,18 +82,21 @@ async def on_entry_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         await q.edit_message_text("❌ रद्द किया। फिर से बोलिए या लिखिए।")
         return
     uid = owner_uid(update)
-    warnings = ledger.apply(_db(), uid, pending["entries"], pending["source"])
+    batch = ledger.new_batch()
+    warnings = ledger.apply(_db(), uid, pending["entries"], pending["source"], batch=batch)
     ctx.user_data.pop("mode", None)
     n, amt = ledger.today_sales(_db(), uid)
     lines = "\n".join(ledger.describe(e) for e in pending["entries"])
     extra = ("\n\n" + "\n".join(warnings)) if warnings else ""
-    await q.edit_message_text(f"✅ सेव हो गया!\n\n{lines}{extra}\n\nआज की बिक्री: {n} एंट्री · {rupees(amt)}")
+    await q.edit_message_text(f"✅ सेव हो गया!\n\n{lines}{extra}\n\nआज की बिक्री: {n} एंट्री · {rupees(amt)}",
+                              reply_markup=InlineKeyboardMarkup([[IB("↩️ ग़लत है, वापस लें",
+                                                                     callback_data=f"en:undo:{batch}")]]))
     alerts = ledger.restock_alerts(_db(), uid)
     if alerts:
         a = alerts[0]
         await q.message.reply_text(f"⚠️ {a['name']} ~{a['days_left']:g} दिन में ख़त्म हो सकता है। "
                                    f"{a['suggest']} {UNIT_HI.get(a['unit'], a['unit'])} बनाइए/मँगाइए।",
-                                   reply_markup=restock_keyboard(a, uid) or _menu())
+                                   reply_markup=restock_keyboard(a, uid) or _menu(ctx))
 
 
 def restock_keyboard(a: dict, uid: int) -> InlineKeyboardMarkup | None:
@@ -230,7 +245,7 @@ async def route_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: str) 
             left = ledger.settle(db, uid, pid, amt)
             db._conn.commit()
             db.log(uid, "udhaar_received", {"party": pid, "amount": amt - left})
-            await update.message.reply_text(f"✅ {rupees(amt - left)} दर्ज किए।", reply_markup=_menu())
+            await update.message.reply_text(f"✅ {rupees(amt - left)} दर्ज किए।", reply_markup=_menu(ctx))
         return True
     if ctx.user_data.get("await_supplier"):
         item_id = ctx.user_data.pop("await_supplier")
@@ -247,7 +262,7 @@ async def route_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: str) 
             await update.message.reply_text(
                 f"✅ {it['name']}: " + (f"सप्लायर {name}" + (f" ({phone})" if phone else "") + " · " if name else "") +
                 f"बनाने/आने में {it['lead_days']} दिन। अब माल ख़त्म होने से पहले बताएँगे"
-                + (" और ऑर्डर का मैसेज तैयार देंगे।" if phone else "।"), reply_markup=_menu())
+                + (" और ऑर्डर का मैसेज तैयार देंगे।" if phone else "।"), reply_markup=_menu(ctx))
         return True
     if ctx.user_data.get("await_phone"):
         pid = ctx.user_data.pop("await_phone")
@@ -256,9 +271,9 @@ async def route_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: str) 
             with db.tx() as c:
                 c.execute("UPDATE parties SET phone=? WHERE id=? AND user_id=?", (phone, pid, uid))
             await update.message.reply_text("📞 नंबर जुड़ गया। '📦 स्टॉक / उधार' → '💰 किससे पैसे लेने हैं' से "
-                                            "याद दिलाइए।", reply_markup=_menu())
+                                            "याद दिलाइए।", reply_markup=_menu(ctx))
         else:
-            await update.message.reply_text("नंबर सही नहीं लगा।", reply_markup=_menu())
+            await update.message.reply_text("नंबर सही नहीं लगा।", reply_markup=_menu(ctx))
         return True
     mode = ctx.user_data.get("mode")
     if mode == "upi":
@@ -268,9 +283,9 @@ async def route_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: str) 
             b = db.get_business(uid)
             b["profile"]["upi_id"] = upi
             db.save_business(uid, b["chat_id"], b)
-            await update.message.reply_text(f"✅ UPI ID {upi} जुड़ गई।", reply_markup=_menu())
+            await update.message.reply_text(f"✅ UPI ID {upi} जुड़ गई।", reply_markup=_menu(ctx))
         else:
-            await update.message.reply_text("यह UPI ID सही नहीं लगी (जैसे name@okicici)।", reply_markup=_menu())
+            await update.message.reply_text("यह UPI ID सही नहीं लगी (जैसे name@okicici)।", reply_markup=_menu(ctx))
         return True
     if mode in ("entry", "opening") or rules.looks_like_entry(text):
         handled = await handle_entry_text(update, ctx, text)
@@ -310,7 +325,7 @@ async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if not stt.enabled():
         await update.message.reply_text("🎙️ आवाज़ समझने की सुविधा अभी चालू नहीं है — कृपया लिखकर भेजें।",
-                                        reply_markup=_menu())
+                                        reply_markup=_menu(ctx))
         return
     await ctx.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
     voice = update.message.voice or update.message.audio
@@ -325,7 +340,7 @@ async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not await handle_entry_text(update, ctx, text, source="voice"):
         ctx.user_data.pop("mode", None)
         await update.message.reply_text(await ai.advise(_db().get_business(owner_uid(update)), text),
-                                        reply_markup=bot.MENU)
+                                        reply_markup=bot.menu(ctx))
 
 
 # ------------------------------------------------------------------ daily jobs
@@ -367,6 +382,9 @@ def register(app: Application) -> None:
 
     from .config import settings
 
+    from telegram.ext import CommandHandler
+
+    app.add_handler(CommandHandler("undo", undo_cmd))
     app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_WRITE)}$"), write_menu))
     app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_BOOK)}$"), book_menu))
     app.add_handler(CallbackQueryHandler(on_entry_action, pattern=r"^en:"))

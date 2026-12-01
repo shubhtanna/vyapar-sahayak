@@ -18,10 +18,10 @@ def _db():
     return bot.db
 
 
-def _menu():
+def _menu(ctx):
     from . import bot
 
-    return bot.MENU
+    return bot.menu(ctx)
 
 
 def uid(update: Update) -> int:
@@ -45,7 +45,8 @@ async def account_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     kb = InlineKeyboardMarkup([
         [IB("📊 हफ्ते का हिसाब-किताब", callback_data="acc:week"), IB("📄 व्यापार पासपोर्ट", callback_data="acc:report")],
         [IB("🏦 लोन की तैयारी", callback_data="acc:loan"), IB("⭐ प्लान", callback_data="acc:plan")],
-        [IB("👨‍👩‍👧 परिवार/स्टाफ़ जोड़ें", callback_data="acc:family")]])
+        [IB("📤 CA के लिए महीने का हिसाब", callback_data="acc:ca"),
+         IB("👨‍👩‍👧 परिवार/स्टाफ़ जोड़ें", callback_data="acc:family")]])
     await update.message.reply_text(f"💼 मेरा खाता\n{plan}", reply_markup=kb)
 
 
@@ -89,7 +90,19 @@ async def on_account(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await q.message.reply_text(
             f"⭐ प्लान\n\nमुफ़्त (हमेशा): रोज़ {money.PLANS['free']['leads_per_day']} नए ग्राहक, पूरा हिसाब-किताब, "
             f"उधार याद दिलाना, व्यापार पासपोर्ट।\n\nप्लस ₹{price}/महीना: रोज़ {money.PLANS['plus']['leads_per_day']} "
-            f"नए ग्राहक + सखी से प्राथमिकता में मदद।\n\nअभी: {p['name_hi']}", reply_markup=kb)
+            f"नए ग्राहक + सखी से प्राथमिकता में मदद।\n\nअभी: {p['name_hi']}"
+            + (f" (मुफ़्त ट्रायल/प्लान {p['valid_until']} तक)" if p["valid_until"] else ""), reply_markup=kb)
+    elif action == "ca":
+        from datetime import datetime
+
+        from .config import IST
+
+        t = datetime.now(IST)
+        data = money.ca_month_csv(db, u, t.year, t.month)
+        db.log(u, "ca_export", {"month": f"{t.year}-{t.month:02d}"})
+        await q.message.reply_document(
+            InputFile(io.BytesIO(data), filename=f"hisaab_{t.year}_{t.month:02d}.csv"),
+            caption="📤 इस महीने की बिक्री, ख़रीद और उधार — अपने CA को WhatsApp पर भेज दें। Excel में खुलती है।")
     elif action == "family":
         code = money.make_invite(db, u)
         mem = money.members(db, u)
@@ -137,10 +150,10 @@ async def route_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: str) 
     utr = re.sub(r"\D", "", text)
     if len(utr) < 8:
         await update.message.reply_text("रेफ़रेंस नंबर सही नहीं लगा। '💼 मेरा खाता' → '⭐ प्लान' से फिर कोशिश करें।",
-                                        reply_markup=_menu())
+                                        reply_markup=_menu(ctx))
         return True
     req = money.request_payment(_db(), uid(update), months, utr)
-    await update.message.reply_text("🙏 धन्यवाद! जाँच के बाद प्लस चालू होते ही बताएँगे।", reply_markup=_menu())
+    await update.message.reply_text("🙏 धन्यवाद! जाँच के बाद प्लस चालू होते ही बताएँगे।", reply_markup=_menu(ctx))
     for a in money.admin_ids():
         try:
             await ctx.bot.send_message(a, f"💳 भुगतान #{req['id']}: user {req['user_id']}, ₹{req['amount']}, "
@@ -166,7 +179,7 @@ async def join_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     b = db.get_business(owner)
     await update.message.reply_text(f"✅ आप '{b['biz_name']}' के हिसाब से जुड़ गए। अब आप जो लिखेंगे वह उसी दुकान में जाएगा।",
-                                    reply_markup=_menu())
+                                    reply_markup=_menu(ctx))
     try:
         await ctx.bot.send_message(b["chat_id"], f"👨‍👩‍👧 {update.effective_user.first_name} आपकी दुकान के हिसाब से जुड़ गए।")
     except Exception:
@@ -238,6 +251,11 @@ def register(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(on_account, pattern=r"^acc:"))
     app.add_handler(CallbackQueryHandler(on_consent, pattern=r"^cons:"))
     app.add_handler(CallbackQueryHandler(on_plan, pattern=r"^pl:"))
+    register_admin(app)
+
+
+def register_admin(app: Application) -> None:
+    """Commands that work on either bot: family join/leave and JECP admin."""
     app.add_handler(CommandHandler("join", join_cmd))
     app.add_handler(CommandHandler("leave", leave_cmd))
     app.add_handler(CommandHandler("admin", admin_cmd))

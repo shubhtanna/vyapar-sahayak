@@ -8,10 +8,12 @@ A Hindi Telegram bot that learns a small seller's business in 2 minutes, then ev
 
 ## 2. Keys and accounts you need
 
+All keys go in `D:\VyaparSahayak\.env` — see [SETUP_KEYS.md](SETUP_KEYS.md).
+
 | Key (in `.env`) | Needed? | What it switches on | Where to get it | Cost |
 | --- | --- | --- | --- | --- |
-| `TELEGRAM_BOT_TOKEN` | **Yes** | The bot itself | Telegram → @BotFather → `/newbot` | Free |
-| `ANTHROPIC_API_KEY` | Optional | AI business profile, AI-written pitches and posts, **signboard photo reading**, answers to questions | console.anthropic.com | Pay per use. Set `LLM_MODEL=claude-haiku-5-5` for the cheapest |
+| `TELEGRAM_BOT_TOKEN_PHASE1` | **Yes** | The Phase 1 bot (नए ग्राहक) | Telegram → @BotFather → `/newbot` | Free |
+| `OPENAI_API_KEY` | Optional | AI business profile, AI-written pitches and posts, **signboard photo reading**, answers to questions, voice questions | platform.openai.com | Pay per use (`OPENAI_MODEL=gpt-5-mini` by default) |
 | `GOOGLE_PLACES_API_KEY` | Optional | Many more shops, with phone numbers | Google Cloud console → Places API (New) | Paid per search (check Google's current price list) |
 | none | — | OpenStreetMap shop search, shared directory, templates, tracker | — | Free |
 

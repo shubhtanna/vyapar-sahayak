@@ -28,6 +28,25 @@ BTN_LEADS, BTN_MY, BTN_POST, BTN_STATS, BTN_ONLINE, BTN_PROFILE, BTN_ADD = (
 MENU = ReplyKeyboardMarkup([[BTN_LEADS, BTN_MY], [bot_hisaab.BTN_WRITE, bot_hisaab.BTN_BOOK],
                            [BTN_ADD, BTN_POST], [BTN_STATS, BTN_ONLINE], [bot_money.BTN_ACCOUNT, BTN_PROFILE]],
                            resize_keyboard=True)
+# Two-bot setup: Phase 1 bot = new buyers; Phase 2 bot = hisaab + 💼 account (Phase 2.1 / 3)
+MENU_P1 = ReplyKeyboardMarkup([[BTN_LEADS, BTN_MY], [BTN_ADD, BTN_POST], [BTN_STATS, BTN_ONLINE], [BTN_PROFILE]],
+                              resize_keyboard=True)
+MENU_P2 = ReplyKeyboardMarkup([[bot_hisaab.BTN_WRITE, bot_hisaab.BTN_BOOK], [bot_money.BTN_ACCOUNT, BTN_PROFILE]],
+                              resize_keyboard=True)
+MENUS = {"1": MENU_P1, "2": MENU_P2, "all": MENU}
+
+
+def phase(ctx) -> str:
+    """'1', '2' or 'all' — which bot this update arrived on."""
+    return ctx.application.bot_data.get("phase", "all")
+
+
+def has(ctx, p: str) -> bool:
+    return phase(ctx) in (p, "all")
+
+
+def menu(ctx) -> ReplyKeyboardMarkup:
+    return MENUS[phase(ctx)]
 LOC_KB = ReplyKeyboardMarkup([[KeyboardButton("📍 मैं इसी दुकान पर हूँ — लोकेशन भेजें", request_location=True)],
                               ["⏭️ लोकेशन छोड़ें"]], resize_keyboard=True, one_time_keyboard=True)
 
@@ -38,6 +57,24 @@ CONSENT_TEXT = (
     "🔒 आपकी जानकारी सिर्फ़ यह सेवा देने के लिए रखी जाएगी, किसी को बेची नहीं जाएगी। "
     "कभी भी /delete लिखकर सब मिटा सकते हैं।\n\nक्या शुरू करें? (2 मिनट लगेंगे)"
 )
+CONSENT_TEXT_P2 = (
+    "🙏 नमस्ते! मैं *व्यापार सहायक — हिसाब* हूँ, Jagriti (JECP) का डिजिटल साथी।\n\n"
+    "आप बोलकर, लिखकर या फ़ोटो से रोज़ का हिसाब बताइए — मैं स्टॉक, बिक्री और उधार संभालूँगा, "
+    "बताऊँगा कि कौन-सा माल ख़त्म होने वाला है और किससे पैसे लेने हैं।\n\n"
+    "🔒 आपकी जानकारी सिर्फ़ यह सेवा देने के लिए रखी जाएगी, किसी को बेची नहीं जाएगी। "
+    "कभी भी /delete लिखकर सब मिटा सकते हैं।\n\nपहले आपके व्यापार के बारे में 2 मिनट — शुरू करें?"
+)
+
+
+def other_bot_hint(ctx) -> str:
+    """Point owners to the other bot (usernames from .env, optional)."""
+    import os
+
+    if phase(ctx) == "1" and os.getenv("PHASE2_BOT_USERNAME"):
+        return f"\n\n📒 रोज़ का हिसाब, स्टॉक और उधार के लिए: @{os.getenv('PHASE2_BOT_USERNAME').lstrip('@')}"
+    if phase(ctx) == "2" and os.getenv("PHASE1_BOT_USERNAME"):
+        return f"\n\n🔍 नए ग्राहक ढूँढने के लिए: @{os.getenv('PHASE1_BOT_USERNAME').lstrip('@')}"
+    return ""
 
 
 def _grid(buttons: list[IB], per_row: int = 2) -> InlineKeyboardMarkup:
@@ -46,20 +83,29 @@ def _grid(buttons: list[IB], per_row: int = 2) -> InlineKeyboardMarkup:
 
 # ============================================================ onboarding
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    redo = bool(update.callback_query)  # "✏️ फिर से बताएँ" from the profile
     if update.callback_query:
         await update.callback_query.answer()
     ctx.user_data.clear()
+    if not redo and owner_uid(update) == update.effective_user.id and db.get_business(owner_uid(update)):
+        # Already registered (possibly through the other bot): no need to onboard again
+        b = db.get_business(owner_uid(update))
+        hello = ("📒 नमस्ते! बोलकर, लिखकर या फ़ोटो से आज का हिसाब बताइए।" if phase(ctx) == "2"
+                 else "🔍 नमस्ते! '🔍 नए ग्राहक' दबाइए।")
+        await update.effective_message.reply_text(f"🙏 {b['biz_name']} — आपका स्वागत है।\n{hello}{other_bot_hint(ctx)}",
+                                                  reply_markup=menu(ctx))
+        return ConversationHandler.END
     if owner_uid(update) != update.effective_user.id:  # this person writes into someone else's shop
         await update.effective_message.reply_text("आप किसी दुकान के हिसाब से जुड़े हैं — मेनू से काम करें। "
                                                   "अपना अलग व्यापार शुरू करना हो तो पहले /leave लिखें।",
-                                                  reply_markup=MENU)
+                                                  reply_markup=menu(ctx))
         return ConversationHandler.END
     # Deep link from a Sakhi/JECP poster: t.me/<bot>?start=sakhi_<code>
     if ctx.args:
         ctx.user_data["ref"] = re.sub(r"[^\w-]", "", ctx.args[0])[:40]
     db.log(owner_uid(update), "start", {"ref": ctx.user_data.get("ref")})
     await update.effective_message.reply_text(
-        CONSENT_TEXT, parse_mode="Markdown",
+        CONSENT_TEXT_P2 if phase(ctx) == "2" else CONSENT_TEXT, parse_mode="Markdown",
         reply_markup=InlineKeyboardMarkup([[IB("✅ हाँ, शुरू करें", callback_data="consent:yes"),
                                             IB("❌ अभी नहीं", callback_data="consent:no")]]))
     return CONSENT
@@ -196,7 +242,22 @@ async def on_area(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     await q.edit_message_text("🙏 धन्यवाद! आपका व्यापार समझ रहे हैं और आसपास के ग्राहक ढूँढ रहे हैं… (30 सेकंड)")
     await ctx.bot.send_chat_action(q.message.chat_id, ChatAction.TYPING)
     b = await services.finish_onboarding(db, owner_uid(update), q.message.chat_id, onb)
-    await q.message.reply_text(services.profile_text(b), reply_markup=MENU)
+    await q.message.reply_text(services.profile_text(b) + other_bot_hint(ctx), reply_markup=menu(ctx))
+    p = money.current_plan(db, owner_uid(update))
+    if p["plan"] == "plus":
+        await q.message.reply_text(f"🎁 पहले 30 दिन प्लस मुफ़्त ({p['valid_until']} तक): रोज़ "
+                                   f"{p['leads_per_day']} नए ग्राहक। कोई पैसा नहीं, कुछ अपने-आप नहीं कटेगा।")
+    bt = BUSINESS_TYPES.get(b.get("btype") or "other")
+    if bt and bt.b2c and phase(ctx) != "2":
+        await q.message.reply_text(
+            "💡 आप ज़्यादातर आम ग्राहकों को बेचते हैं। इसलिए पहले '🌐 ऑनलाइन दिखें' से Google पर मुफ़्त लिस्टिंग "
+            "बनाइए और '✍️ पोस्ट / लिस्टिंग' से WhatsApp स्टेटस/ग्रुप के लिए ऑफ़र लिखवाइए। नीचे वे संस्थाएँ "
+            "(स्कूल, दफ़्तर, होटल…) मिलेंगी जो एक साथ ज़्यादा माल ले सकती हैं।")
+    if phase(ctx) == "2":  # hisaab bot: start with today's stock instead of buyers
+        ctx.user_data.pop("onb", None)
+        ctx.user_data["mode"] = "opening"
+        await q.message.reply_text(bot_hisaab.OPENING_HELP, parse_mode="Markdown")
+        return ConversationHandler.END
     if b.get("lat") is None:
         await q.message.reply_text("⚠️ आपकी जगह नक्शे पर नहीं मिली। ⚙️ प्रोफ़ाइल से लोकेशन 📍 भेज दीजिए।")
     elif onb["capacity"] == "none":
@@ -209,7 +270,7 @@ async def on_area(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
 
 async def cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     ctx.user_data.pop("onb", None)
-    await update.effective_message.reply_text("रोक दिया। /start से फिर शुरू कर सकते हैं।", reply_markup=MENU)
+    await update.effective_message.reply_text("रोक दिया। /start से फिर शुरू कर सकते हैं।", reply_markup=menu(ctx))
     return ConversationHandler.END
 
 
@@ -217,7 +278,7 @@ async def cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
 def lead_keyboard(lead: dict) -> InlineKeyboardMarkup:
     i = lead["id"]
     rows = [[IB("✍️ मैसेज बनाओ", callback_data=f"ld:{i}:pitch"),
-             IB("🗺️ नक्शा", url=services.map_link(lead["lat"], lead["lon"]))],
+             IB("🗺️ नक्शा", url=services.map_link(lead["lat"], lead["lon"], lead.get("name"), lead.get("address")))],
             [IB("📞 बात हुई", callback_data=f"ld:{i}:called"), IB("👍 रुचि है", callback_data=f"ld:{i}:interested")],
             [IB("🎉 ऑर्डर मिला", callback_data=f"ld:{i}:order"), IB("👎 नहीं चाहिए", callback_data=f"ld:{i}:no")],
             [IB("🚫 दोबारा संपर्क न करें", callback_data=f"ld:{i}:dnc")]]
@@ -230,6 +291,10 @@ async def send_leads(chat_id: int, user_id: int, ctx: ContextTypes.DEFAULT_TYPE,
         await ctx.bot.send_message(chat_id, "पहले /start से अपना व्यापार बताइए 🙏")
         return
     await ctx.bot.send_chat_action(chat_id, ChatAction.TYPING)
+    if (db.shown_today(user_id) < money.leads_cap(db, user_id, settings.leads_per_day)
+            and not db.next_new_leads(user_id, 1)):
+        await ctx.bot.send_message(chat_id, "🔎 नक्शे और इंटरनेट पर आपके आसपास के ग्राहक ढूँढ रहे हैं… "
+                                            "(1 मिनट तक लग सकता है)")
     leads, note = await services.todays_leads(db, b)
     if note == "cap":
         cap = money.leads_cap(db, user_id, settings.leads_per_day)
@@ -297,11 +362,11 @@ async def my_leads(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     active = db.leads_by_status(uid, ("interested", "called", "shown"))[:8]
     orders = db.leads_by_status(uid, ("order",))
     if not active and not orders:
-        await update.message.reply_text("अभी कोई ग्राहक नहीं। '🔍 नए ग्राहक' दबाइए।", reply_markup=MENU)
+        await update.message.reply_text("अभी कोई ग्राहक नहीं। '🔍 नए ग्राहक' दबाइए।", reply_markup=menu(ctx))
         return
     summary = f"🎉 ऑर्डर देने वाले ग्राहक: {len(orders)}\n" + "\n".join(
         f"• {o.get('name') or 'ग्राहक'} — ₹{o.get('order_value') or '?'}" for o in orders[:5])
-    await update.message.reply_text(summary + "\n\nआगे बात करनी है 👇", reply_markup=MENU)
+    await update.message.reply_text(summary + "\n\nआगे बात करनी है 👇", reply_markup=menu(ctx))
     for l in active:
         await update.message.reply_text(services.lead_card(l), reply_markup=lead_keyboard(l))
 
@@ -329,7 +394,7 @@ async def on_post(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def stats(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.effective_message.reply_text(services.funnel_text(db, owner_uid(update)), reply_markup=MENU)
+    await update.effective_message.reply_text(services.funnel_text(db, owner_uid(update)), reply_markup=menu(ctx))
 
 
 async def online(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -411,8 +476,12 @@ async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text("पहले /start से अपना व्यापार बताइए 🙏")
         return
     file_id = update.message.photo[-1].file_id
-    if ctx.user_data.get("mode") in ("entry", "opening"):
+    if phase(ctx) == "2" or ctx.user_data.get("mode") in ("entry", "opening"):  # hisaab bot: photos are registers/bills
         await bot_hisaab.process_ledger_photo(update, ctx, await _photo_b64(ctx, file_id))
+        return
+    if phase(ctx) == "1":  # buyers bot: photos are shop signboards
+        ctx.user_data.pop("adding_shop", None)
+        await process_signboard(update, ctx, file_id)
         return
     if not ctx.user_data.pop("adding_shop", False):
         ctx.user_data["pending_photo"] = file_id
@@ -482,13 +551,13 @@ async def on_shop_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
     elif q.data == "shop:cancel":
         ctx.user_data.pop("pending_shop", None)
         await q.edit_message_text("रद्द किया।")
-        await q.message.reply_text("ठीक है 👍", reply_markup=MENU)
+        await q.message.reply_text("ठीक है 👍", reply_markup=menu(ctx))
     elif q.data == "shop:save":
         ctx.user_data.pop("pending_shop", None)
         b = db.get_business(owner_uid(update))
         lead, is_new = services.save_shop(db, b, shop)
         await q.edit_message_text("✅ जुड़ गई!" + ("" if is_new else " (यह दुकान पहले से सूची में थी)"))
-        await q.message.reply_text(f"इलाके की साझा सूची में अब {db.directory_count()} दुकानें हैं 🙌", reply_markup=MENU)
+        await q.message.reply_text(f"इलाके की साझा सूची में अब {db.directory_count()} दुकानें हैं 🙌", reply_markup=menu(ctx))
         if lead:
             await q.message.reply_text(services.lead_card(lead), reply_markup=lead_keyboard(lead))
 
@@ -498,26 +567,26 @@ async def on_location_msg(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     shop = ctx.user_data.get("pending_shop")
     if shop:
         shop["lat"], shop["lon"], shop["loc_exact"] = loc.latitude, loc.longitude, True
-        await update.message.reply_text("📍 दुकान की लोकेशन जुड़ गई। ऊपर '✅ सही है, जोड़ें' दबाएँ।", reply_markup=MENU)
+        await update.message.reply_text("📍 दुकान की लोकेशन जुड़ गई। ऊपर '✅ सही है, जोड़ें' दबाएँ।", reply_markup=menu(ctx))
         return
     b = db.get_business(owner_uid(update))
     if b:
         b["lat"], b["lon"] = loc.latitude, loc.longitude
         db.save_business(b["user_id"], b["chat_id"], b)
         await update.message.reply_text("📍 आपके व्यापार की लोकेशन अपडेट हो गई। अब '🔍 नए ग्राहक' दबाएँ।",
-                                        reply_markup=MENU)
+                                        reply_markup=menu(ctx))
 
 
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     text = (update.message.text or "").strip()
     uid = owner_uid(update)
     if text == "⏭️ लोकेशन छोड़ें":
-        await update.message.reply_text("ठीक है।", reply_markup=MENU)
+        await update.message.reply_text("ठीक है।", reply_markup=menu(ctx))
         return
     if ctx.user_data.pop("adding_shop", False):
         shop = services.parse_shop_text(text)
         if not shop.get("name") and not shop.get("phone"):
-            await update.message.reply_text("नाम या नंबर समझ नहीं आया। फिर से '📸 दुकान जोड़ें' दबाएँ।", reply_markup=MENU)
+            await update.message.reply_text("नाम या नंबर समझ नहीं आया। फिर से '📸 दुकान जोड़ें' दबाएँ।", reply_markup=menu(ctx))
             return
         ctx.user_data["pending_shop"] = shop
         await update.message.reply_text(_shop_preview(shop) + "\n\nयह किस तरह की दुकान है?", reply_markup=_type_kb())
@@ -529,26 +598,46 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             amount = int(m.group().replace(",", ""))
             db.set_status(lead_id, "order", amount)
             db.log(uid, "order_value", {"lead": lead_id, "amount": amount})
-            await update.message.reply_text(f"✅ ₹{amount:,} दर्ज किया। '📈 मेरी प्रगति' में देखें।", reply_markup=MENU)
+            await update.message.reply_text(f"✅ ₹{amount:,} दर्ज किया। '📈 मेरी प्रगति' में देखें।", reply_markup=menu(ctx))
         else:
-            await update.message.reply_text("ठीक है।", reply_markup=MENU)
+            await update.message.reply_text("ठीक है।", reply_markup=menu(ctx))
         return
     if not db.get_business(uid):
         await update.message.reply_text("नमस्ते 🙏 शुरू करने के लिए /start दबाएँ।")
         return
-    if await bot_money.route_text(update, ctx, text) or await bot_hisaab.route_text(update, ctx, text):
+    if has(ctx, "2") and (await bot_money.route_text(update, ctx, text) or
+                          await bot_hisaab.route_text(update, ctx, text)):
         return
     await ctx.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
     db.log(uid, "question", {"len": len(text)})
-    await update.message.reply_text(await ai.advise(db.get_business(uid), text), reply_markup=MENU)
+    await update.message.reply_text(await ai.advise(db.get_business(uid), text), reply_markup=menu(ctx))
 
 
 async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    await bot_hisaab.on_voice(update, ctx)
+    if has(ctx, "2"):
+        await bot_hisaab.on_voice(update, ctx)
+        return
+    # Phase 1 bot: a voice question gets a spoken-style answer
+    from . import stt
+
+    if not db.get_business(owner_uid(update)):
+        await update.message.reply_text("पहले /start से अपना व्यापार बताइए 🙏")
+        return
+    if not stt.enabled():
+        await update.message.reply_text("🎙️ आवाज़ समझने की सुविधा अभी चालू नहीं है — कृपया लिखकर भेजें।",
+                                        reply_markup=menu(ctx))
+        return
+    voice = update.message.voice or update.message.audio
+    text = await stt.transcribe(bytes(await (await voice.get_file()).download_as_bytearray()))
+    if not text:
+        await update.message.reply_text("🙁 आवाज़ साफ़ नहीं सुनाई दी। फिर से बोलिए या लिखिए।")
+        return
+    await update.message.reply_text(f"🎙️ सुना: “{text}”")
+    await update.message.reply_text(await ai.advise(db.get_business(owner_uid(update)), text), reply_markup=menu(ctx))
 
 
 async def menu_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text("मेनू 👇", reply_markup=MENU)
+    await update.message.reply_text("मेनू 👇", reply_markup=menu(ctx))
 
 
 async def leads_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -558,11 +647,12 @@ async def leads_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 # ============================================================ scheduled nudges
 async def morning_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     for b in db.active_businesses():
-        try:
-            await bot_hisaab.morning_ledger(ctx, b)
-        except Exception as e:
-            log.warning("morning ledger failed for %s: %s", b["user_id"], e)
-        if b.get("capacity") == "none" or db.shown_today(b["user_id"]) > 0:
+        if has(ctx, "2"):  # Phase 2 bot: restock + money due
+            try:
+                await bot_hisaab.morning_ledger(ctx, b)
+            except Exception as e:
+                log.warning("morning ledger failed for %s: %s", b["user_id"], e)
+        if not has(ctx, "1") or b.get("capacity") == "none" or db.shown_today(b["user_id"]) > 0:
             continue
         try:
             await send_leads(b["chat_id"], b["user_id"], ctx, intro="☀️ सुप्रभात! आज के नए ग्राहक:")
@@ -587,19 +677,27 @@ async def evening_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 async def weekly_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     for b in db.active_businesses():
         try:
-            text = services.funnel_text(db, b["user_id"])
-            if ledger.has_ledger(db, b["user_id"]):
-                text += "\n\n" + ledger.week_card_text(ledger.week_card(db, b["user_id"]))
-            await ctx.bot.send_message(b["chat_id"], text)
+            parts = []
+            if has(ctx, "1"):
+                parts.append(services.funnel_text(db, b["user_id"]))
+            if has(ctx, "2") and ledger.has_ledger(db, b["user_id"]):
+                parts.append(ledger.week_card_text(ledger.week_card(db, b["user_id"])))
+            if not parts:
+                continue
+            await ctx.bot.send_message(b["chat_id"], "\n\n".join(parts))
         except Exception as e:
             log.warning("weekly job failed for %s: %s", b["user_id"], e)
 
 
 # ============================================================ app
-def build_app() -> Application:
-    if not settings.telegram_token:
-        raise SystemExit("TELEGRAM_BOT_TOKEN missing. Copy .env.example to .env and add your bot token.")
-    app = Application.builder().token(settings.telegram_token).build()
+def build_app(phase_name: str = "all", token: str | None = None) -> Application:
+    """phase_name: '1' = new-buyers bot, '2' = hisaab + account bot, 'all' = one bot with everything."""
+    token = token or settings.telegram_token
+    if not token:
+        raise SystemExit("No bot token. Copy .env.example to .env and add TELEGRAM_BOT_TOKEN_PHASE1 / _PHASE2.")
+    app = Application.builder().token(token).build()
+    app.bot_data["phase"] = phase_name
+    p1, p2 = phase_name in ("1", "all"), phase_name in ("2", "all")
     onboarding = ConversationHandler(
         entry_points=[CommandHandler("start", start), CallbackQueryHandler(start, pattern=r"^prof:redo$")],
         states={
@@ -619,44 +717,109 @@ def build_app() -> Application:
         allow_reentry=True,
     )
     app.add_handler(onboarding)
-    app.add_handler(CommandHandler("leads", leads_cmd))
-    app.add_handler(CommandHandler("stats", stats))
+    # common to both bots
     app.add_handler(CommandHandler("delete", delete_cmd))
     app.add_handler(CommandHandler("menu", menu_cmd))
-    app.add_handler(CallbackQueryHandler(on_lead_action, pattern=r"^ld:"))
-    app.add_handler(CallbackQueryHandler(on_widen, pattern=r"^widen:"))
-    app.add_handler(CallbackQueryHandler(on_post, pattern=r"^post:"))
     app.add_handler(CallbackQueryHandler(on_profile_action, pattern=r"^prof:(delete|delete_yes|keep)$"))
-    app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_LEADS)}$"), leads_cmd))
-    app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_MY)}$"), my_leads))
-    app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_POST)}$"), post_menu))
-    app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_STATS)}$"), stats))
-    app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_ONLINE)}$"), online))
     app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_PROFILE)}$"), profile))
-    app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_ADD)}$"), add_shop_menu))
-    app.add_handler(CallbackQueryHandler(on_shop_action, pattern=r"^(shop:|shoptype:)"))
+    if p1:  # Phase 1: new buyers
+        app.add_handler(CommandHandler("leads", leads_cmd))
+        app.add_handler(CommandHandler("stats", stats))
+        app.add_handler(CallbackQueryHandler(on_lead_action, pattern=r"^ld:"))
+        app.add_handler(CallbackQueryHandler(on_widen, pattern=r"^widen:"))
+        app.add_handler(CallbackQueryHandler(on_post, pattern=r"^post:"))
+        app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_LEADS)}$"), leads_cmd))
+        app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_MY)}$"), my_leads))
+        app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_POST)}$"), post_menu))
+        app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_STATS)}$"), stats))
+        app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_ONLINE)}$"), online))
+        app.add_handler(MessageHandler(filters.Regex(f"^{re.escape(BTN_ADD)}$"), add_shop_menu))
+        app.add_handler(CallbackQueryHandler(on_shop_action, pattern=r"^(shop:|shoptype:)"))
     app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     app.add_handler(MessageHandler(filters.LOCATION, on_location_msg))
     app.add_handler(CallbackQueryHandler(on_photo_choice, pattern=r"^ph:"))
-    bot_hisaab.register(app)
-    bot_money.register(app)
+    if p2:  # Phase 2 + 2.1 + 3: hisaab and the money layer
+        bot_hisaab.register(app)
+        bot_money.register(app)
+    else:  # admins can still use /admin etc. on the Phase 1 bot
+        bot_money.register_admin(app)
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voice))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
 
+    app.add_error_handler(on_error)
     jq = app.job_queue
     jq.run_daily(morning_job, time=time(settings.morning_hour, 0, tzinfo=IST), name="morning")
-    jq.run_daily(evening_job, time=time(settings.evening_hour, 0, tzinfo=IST), name="evening")
+    if p1:
+        jq.run_daily(evening_job, time=time(settings.evening_hour, 0, tzinfo=IST), name="evening")
     jq.run_daily(weekly_job, time=time(18, 0, tzinfo=IST), days=(0,), name="weekly")  # Sunday
     return app
 
 
+async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Never leave an owner with silence: log the error and reply politely."""
+    log.exception("Handler error: %s", ctx.error)
+    try:
+        if isinstance(update, Update) and update.effective_message:
+            await update.effective_message.reply_text("🙏 माफ़ कीजिए, कुछ गड़बड़ हो गई। एक बार फिर कोशिश कीजिए, "
+                                                      "या /menu दबाइए।")
+        if isinstance(update, Update) and update.callback_query:
+            await update.callback_query.answer()
+    except Exception:
+        pass
+
+
+def apps_from_settings(only: str | None = None) -> list[Application]:
+    """Two tokens -> two bots; one TELEGRAM_BOT_TOKEN -> one bot with everything."""
+    apps = []
+    if settings.telegram_token_phase1 or settings.telegram_token_phase2:
+        if settings.telegram_token_phase1 and only in (None, "1"):
+            apps.append(build_app("1", settings.telegram_token_phase1))
+        if settings.telegram_token_phase2 and only in (None, "2"):
+            apps.append(build_app("2", settings.telegram_token_phase2))
+    elif settings.telegram_token:
+        apps.append(build_app("all", settings.telegram_token))
+    if not apps:
+        raise SystemExit("No bot token found. Put TELEGRAM_BOT_TOKEN_PHASE1 and TELEGRAM_BOT_TOKEN_PHASE2 in .env "
+                         "(see .env.example).")
+    return apps
+
+
+async def run_apps(apps: list[Application]) -> None:
+    """Run several bots in one process (they share the same database)."""
+    import asyncio
+
+    for app in apps:
+        await app.initialize()
+        await app.start()
+        await app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
+        me = await app.bot.get_me()
+        log.info("Bot @%s running (phase %s)", me.username, app.bot_data["phase"])
+    try:
+        await asyncio.Event().wait()  # until Ctrl+C
+    finally:
+        for app in apps:
+            await app.updater.stop()
+            await app.stop()
+            await app.shutdown()
+
+
 def main() -> None:
+    import argparse
+    import asyncio
+
+    p = argparse.ArgumentParser(description="Run the Vyapar Sahayak Telegram bot(s)")
+    p.add_argument("--phase", choices=["1", "2"], help="run only one of the two bots")
+    a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    app = build_app()
-    log.info("Vyapar Sahayak bot starting (AI: %s, Google Places: %s)", settings.ai_enabled,
+    apps = apps_from_settings(a.phase)
+    log.info("AI: %s (%s, %s) · Voice: %s · Google Places: %s", settings.ai_enabled, settings.llm_provider,
+             settings.llm_model, __import__("vyapar.stt", fromlist=["enabled"]).enabled(),
              bool(settings.google_places_key))
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    try:
+        asyncio.run(run_apps(apps))
+    except KeyboardInterrupt:
+        log.info("Stopped.")
 
 
 if __name__ == "__main__":

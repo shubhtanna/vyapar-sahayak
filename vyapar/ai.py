@@ -19,12 +19,65 @@ _client = None
 
 
 def _get_client():
+    """OpenAI by default (LLM_PROVIDER=openai). Set LLM_PROVIDER=anthropic to use Claude instead."""
     global _client
     if _client is None and settings.ai_enabled:
-        import anthropic
+        if settings.llm_provider == "openai":
+            from openai import AsyncOpenAI
 
-        _client = anthropic.AsyncAnthropic(api_key=settings.anthropic_key, timeout=45.0, max_retries=1)
+            _client = AsyncOpenAI(api_key=settings.openai_key, timeout=40.0, max_retries=1)
+        else:
+            import anthropic
+
+            _client = anthropic.AsyncAnthropic(api_key=settings.anthropic_key, timeout=45.0, max_retries=1)
     return _client
+
+
+def _image_part(image_b64: str, media_type: str) -> dict[str, Any]:
+    if settings.llm_provider == "openai":
+        return {"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{image_b64}"}}
+    return {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}}
+
+
+async def _call(content: str | list[dict[str, Any]], max_tokens: int = 1200,
+                schema: dict | None = None, schema_name: str = "result", fast: bool = False) -> str | None:
+    """One request to the configured model. Returns the text (JSON text when a schema is given), or None.
+    fast=True: minimal reasoning (~2.5 s vs ~6 s). Used only for signboards: on hisaab it dropped accuracy
+    from 22/24 to 19/24 and misread a diary page in our live test, so hisaab keeps the normal setting."""
+    client = _get_client()
+    if client is None:
+        return None
+    try:
+        if settings.llm_provider == "openai":
+            kwargs: dict[str, Any] = {}
+            if schema:
+                kwargs["response_format"] = {"type": "json_schema", "json_schema": {
+                    "name": schema_name, "schema": schema, "strict": True}}
+            if settings.openai_reasoning_effort:
+                kwargs["reasoning_effort"] = "minimal" if fast else settings.openai_reasoning_effort
+            resp = await client.chat.completions.create(
+                model=settings.llm_model,
+                messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}],
+                # reasoning models spend part of this budget thinking, so leave headroom
+                max_completion_tokens=max_tokens + 6000, **kwargs)
+            choice = resp.choices[0]
+            if choice.finish_reason == "length" or getattr(choice.message, "refusal", None):
+                log.warning("AI finish_reason=%s refusal=%s", choice.finish_reason, getattr(choice.message, "refusal", None))
+                return None
+            return (choice.message.content or "").strip() or None
+        output_config: dict[str, Any] = {"effort": "low"}
+        if schema:
+            output_config["format"] = {"type": "json_schema", "schema": schema}
+        resp = await client.messages.create(
+            model=settings.llm_model, max_tokens=max_tokens, system=SYSTEM,
+            messages=[{"role": "user", "content": content}], output_config=output_config)
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            log.warning("AI stop_reason=%s", resp.stop_reason)
+            return None
+        return "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip() or None
+    except Exception as e:
+        log.warning("AI call failed (%s): %s", settings.llm_provider, e)
+        return None
 
 
 SYSTEM = (
@@ -37,25 +90,7 @@ SYSTEM = (
 
 
 async def _ask(prompt: str, max_tokens: int = 1200, schema: dict | None = None) -> str | None:
-    client = _get_client()
-    if client is None:
-        return None
-    output_config: dict[str, Any] = {"effort": "low"}
-    if schema:
-        output_config["format"] = {"type": "json_schema", "schema": schema}
-    try:
-        resp = await client.messages.create(
-            model=settings.llm_model, max_tokens=max_tokens, system=SYSTEM,
-            messages=[{"role": "user", "content": prompt}], output_config=output_config,
-        )
-    except Exception as e:
-        log.warning("AI call failed: %s", e)
-        return None
-    if resp.stop_reason in ("refusal", "max_tokens"):
-        log.warning("AI stop_reason=%s", resp.stop_reason)
-        return None
-    text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
-    return text or None
+    return await _call(prompt, max_tokens=max_tokens, schema=schema)
 
 
 # ------------------------------------------------------------------ profiler
@@ -214,28 +249,22 @@ SIGNBOARD_SCHEMA = {
 
 async def read_signboard(image_b64: str, media_type: str = "image/jpeg") -> dict[str, Any] | None:
     """Read a shop signboard / visiting card photo. Returns None when AI is off or fails."""
-    client = _get_client()
-    if client is None:
+    text = await _call([
+        _image_part(image_b64, media_type),
+        {"type": "text", "text": (
+            "This is a photo of a shop signboard, shop front, bill or visiting card in eastern UP. "
+            "Extract the business name (as written, Hindi or English), every phone number shown, the "
+            "address/area if written, and which buyer_type id fits the shop best: "
+            + ", ".join(f"{k} ({v.hi})" for k, v in BUYERS.items())
+            + ". If it is not a business sign or card (e.g. a person's photo), set is_business_sign=false "
+            "and leave the other fields empty. Copy only what is visible; never guess a number.")},
+    ], max_tokens=1500, schema=SIGNBOARD_SCHEMA, schema_name="signboard", fast=True)
+    if not text:
         return None
     try:
-        resp = await client.messages.create(
-            model=settings.llm_model, max_tokens=800, system=SYSTEM,
-            output_config={"effort": "low", "format": {"type": "json_schema", "schema": SIGNBOARD_SCHEMA}},
-            messages=[{"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
-                {"type": "text", "text": (
-                    "This is a photo of a shop signboard, shop front, bill or visiting card in eastern UP. "
-                    "Extract the business name (as written, Hindi or English), every phone number shown, the "
-                    "address/area if written, and which buyer_type id fits the shop best: "
-                    + ", ".join(f"{k} ({v.hi})" for k, v in BUYERS.items())
-                    + ". If it is not a business sign or card (e.g. a person's photo), set is_business_sign=false "
-                    "and leave the other fields empty. Copy only what is visible; never guess a number.")},
-            ]}],
-        )
-        text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
         return json.loads(text)
-    except Exception as e:
-        log.warning("signboard read failed: %s", e)
+    except json.JSONDecodeError:
+        log.warning("signboard read returned non-JSON")
         return None
 
 
@@ -249,7 +278,9 @@ ENTRIES_SCHEMA = {
             "kind": {"type": "string", "enum": ENTRY_KINDS},
             "item": {"type": "string"},
             "qty": {"type": "number"},
-            "unit": {"type": "string", "enum": ["kg", "packet", "bori", "piece", "dozen", "litre", "gram", ""]},
+            "unit": {"type": "string", "enum": ["kg", "quintal", "ton", "gram", "packet", "bori", "box", "piece",
+                                                "dozen", "pair", "set", "litre", "bottle", "tin", "meter", "feet",
+                                                "sqft", "roll", "sheet", "bundle", ""]},
             "party": {"type": "string"},
             "amount": {"type": "number"},
             "days": {"type": "integer"},
@@ -262,8 +293,10 @@ ENTRIES_SCHEMA = {
 }
 
 ENTRY_RULES = (
-    "Extract the owner's business records as entries. kinds: opening_stock (current stock count), stock_in (made "
-    "or received goods), sale (goods sold; party = buyer if named), udhaar_given (owner gave credit: party owes "
+    "Extract the owner's business records as entries. kinds: opening_stock (ONLY when the owner is telling the "
+    "current count of goods in hand, not something that happened today), stock_in (goods made, prepared, ground, "
+    "finished — 'bana', 'taiyar hui', 'pisa' — or bought/received), sale (goods sold or services done; party = "
+    "buyer if named), udhaar_given (owner gave credit: party owes "
     "owner money; days = credit period if said), udhaar_paid (party paid back owner), udhaar_taken (owner took "
     "credit from party). Item names in short Hindi (Devanagari), e.g. haldi -> हल्दी. A credit sale gives two "
     "entries: sale + udhaar_given. Use 0 / empty string for anything not said; never invent quantities, amounts "
@@ -286,30 +319,75 @@ def _entries_from(text: str | None) -> list[dict[str, Any]] | None:
 
 async def parse_entries(text: str, opening: bool = False) -> list[dict[str, Any]] | None:
     hint = " This message lists CURRENT stock: use opening_stock." if opening else ""
-    return _entries_from(await _ask(f"{ENTRY_RULES}{hint}\n\nOwner said: {text}", max_tokens=1500,
-                                    schema=ENTRIES_SCHEMA))
+    return _entries_from(await _call(f"{ENTRY_RULES}{hint}\n\nOwner said: {text}", max_tokens=1500,
+                                     schema=ENTRIES_SCHEMA, schema_name="hisaab_entries"))
 
 
 async def read_ledger_image(image_b64: str, media_type: str = "image/jpeg") -> list[dict[str, Any]] | None:
     """Photo of a bahi-khata page, bill book or stock list -> entries."""
+    return _entries_from(await _call([
+        _image_part(image_b64, media_type),
+        {"type": "text", "text": "This is a photo of a small Indian business's register page, bill or "
+                                 "stock list (often handwritten Hindi). " + ENTRY_RULES +
+                                 " Only include rows you can read clearly."},
+    ], max_tokens=2500, schema=ENTRIES_SCHEMA, schema_name="hisaab_entries"))
+
+
+# ------------------------------------------------------------------ Phase 1: find buyers on the public web
+WEB_LEADS_SCHEMA = {
+    "type": "object",
+    "properties": {"businesses": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "buyer_type": {"type": "string", "enum": list(BUYERS)},
+            "phone": {"type": "string"},
+            "address": {"type": "string"},
+            "source_url": {"type": "string"},
+        },
+        "required": ["name", "buyer_type", "phone", "address", "source_url"],
+        "additionalProperties": False,
+    }}},
+    "required": ["businesses"],
+    "additionalProperties": False,
+}
+
+
+async def find_businesses_web(area: str, buyer_ids: list[str], products: str, limit: int = 15) -> list[dict[str, Any]]:
+    """Search the public web (business directories, maps listings, shop websites) for nearby BUSINESSES
+    that could buy these products, with the phone number they publish for trade. OpenAI only."""
+    if not settings.ai_enabled or settings.llm_provider != "openai":
+        return []
     client = _get_client()
-    if client is None:
-        return None
+    kinds = "; ".join(f"{b} = {BUYERS[b].google_query} ({BUYERS[b].hi})" for b in buyer_ids if b in BUYERS)
+    prompt = (
+        f"Find up to {limit} real, currently operating BUSINESSES (shops, wholesalers, restaurants, hotels — "
+        f"never private individuals) in or very near: {area}, India, that could buy these products from a local "
+        f"supplier: {products or 'local goods'}.\nBusiness types wanted (use these ids): {kinds}.\n"
+        "Use public business listings (e.g. Google Maps listings, Justdial, IndiaMART, the shop's own website). "
+        "For each: exact business name, buyer_type id, the business phone number exactly as published (empty if "
+        "none is shown), short address/locality, and the URL where you found it. Never invent or guess a number "
+        "or a business; skip anything you cannot see on a page. Prefer businesses that show a phone number."
+    )
     try:
-        resp = await client.messages.create(
-            model=settings.llm_model, max_tokens=2000, system=SYSTEM,
-            output_config={"effort": "low", "format": {"type": "json_schema", "schema": ENTRIES_SCHEMA}},
-            messages=[{"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
-                {"type": "text", "text": "This is a photo of a small Indian business's register page, bill or "
-                                         "stock list (often handwritten Hindi). " + ENTRY_RULES +
-                                         " Only include rows you can read clearly."},
-            ]}],
+        resp = await client.responses.create(
+            model=settings.llm_model,
+            tools=[{"type": "web_search", "search_context_size": "medium",
+                    "user_location": {"type": "approximate", "country": "IN", "city": area[:60]}}],
+            input=prompt,
+            text={"format": {"type": "json_schema", "name": "web_leads", "schema": WEB_LEADS_SCHEMA, "strict": True}},
+            max_output_tokens=12000,
+            **({"reasoning": {"effort": settings.openai_reasoning_effort}} if settings.openai_reasoning_effort else {}),
         )
-        return _entries_from("".join(b.text for b in resp.content if getattr(b, "type", "") == "text"))
+        data = json.loads(resp.output_text or "{}")
     except Exception as e:
-        log.warning("ledger image read failed: %s", e)
-        return None
+        log.warning("web lead search failed: %s", e)
+        return []
+    out = []
+    for b in data.get("businesses", []):
+        if b.get("name") and b.get("buyer_type") in BUYERS:
+            out.append(b)
+    return out[:limit]
 
 
 # ------------------------------------------------------------------ free-form advice

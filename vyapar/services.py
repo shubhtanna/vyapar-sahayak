@@ -10,7 +10,7 @@ from . import ai
 from .catalog import BUSINESS_TYPES, BUYERS
 from .config import IST, settings
 from .db import DB
-from .leads import find_leads, geocode, is_mobile, normalize_phone
+from .leads import find_leads, geocode, is_mobile, normalize_phone, reverse_geocode
 
 STATUS_HI = {
     "new": "नया", "shown": "दिखाया", "called": "बात हुई", "interested": "रुचि है",
@@ -25,12 +25,16 @@ def whatsapp_link(phone: str, text: str) -> str | None:
     return f"https://wa.me/{phone.lstrip('+')}?text={quote(text)}"
 
 
-def map_link(lat: float, lon: float) -> str:
-    return f"https://www.google.com/maps/search/?api=1&query={lat},{lon}"
+def map_link(lat: float | None, lon: float | None, name: str | None = None, address: str | None = None) -> str:
+    if lat is not None and lon is not None:
+        return f"https://www.google.com/maps/search/?api=1&query={lat},{lon}"
+    return f"https://www.google.com/maps/search/?api=1&query={quote(' '.join(x for x in (name, address) if x))}"
 
 
 def lead_card(lead: dict[str, Any]) -> str:
     lines = [f"🏪 {lead.get('name') or 'नाम नहीं मिला (नक्शे पर देखें)'}", lead.get("reason") or ""]
+    if lead.get("source") == "web":
+        lines.append("🌐 इंटरनेट पर मिली जानकारी — मिलने से पहले फ़ोन करके पक्का कर लें")
     if lead.get("phone"):
         lines.append(f"📞 {lead['phone']}")
     if lead.get("address"):
@@ -48,13 +52,16 @@ def profile_text(b: dict[str, Any]) -> str:
     return (
         f"📒 आपका व्यापार\n{prof.get('summary_hi') or b.get('biz_name')}\n\n"
         f"काम: {bt.hi}\nमाल: {', '.join(prof.get('products', [])) or b.get('products') or '-'}\n"
-        f"जगह: {b.get('town') or '-'} ({b.get('radius_km')} किमी तक)\nग्राहक: {buyers}\n\n"
+        f"जगह: {b.get('town') or ('📍 आपकी भेजी लोकेशन' if b.get('lat') else '-')} ({b.get('radius_km')} किमी तक)\n"
+        f"ग्राहक: {buyers}\n\n"
         f"इस हफ्ते के 3 काम:\n{ideas}"
     )
 
 
 async def resolve_location(data: dict[str, Any]) -> bool:
     if data.get("lat") is not None and data.get("lon") is not None:
+        if not data.get("town"):  # location was shared: name the area so web search and the profile can use it
+            data["town"] = await reverse_geocode(data["lat"], data["lon"])
         return True
     if data.get("town"):
         coords = await geocode(data["town"])
@@ -73,17 +80,27 @@ async def finish_onboarding(db: DB, user_id: int, chat_id: int, data: dict[str, 
     data["buyer_types"] = data["profile"].get("buyer_types") or data.get("buyer_types")
     db.save_business(user_id, chat_id, data)
     db.log(user_id, "onboarded", {"btype": data.get("btype"), "town": data.get("town"), "ai": settings.ai_enabled})
+    from .money import start_trial
+
+    start_trial(db, user_id)  # survey: most owners pay only after a free trial
     return db.get_business(user_id)
 
 
 async def refresh_pool(db: DB, b: dict[str, Any], radius_km: float | None = None) -> dict[str, Any]:
     if b.get("lat") is None:
         return {"added": 0, "raw_count": 0, "errors": ["no location"]}
+    if not b.get("town"):  # older profiles saved from a shared location had no area name
+        b["town"] = await reverse_geocode(b["lat"], b["lon"])
+        if b["town"]:
+            db.save_business(b["user_id"], b["chat_id"], b)
     r = radius_km or b.get("radius_km") or 10
+    prof = b.get("profile") or {}
+    products = ", ".join(prof.get("products") or []) or b.get("products") or ""
     res = await find_leads(b["lat"], b["lon"], r, b.get("town") or "", b.get("buyer_types") or [],
-                           directory_rows=db.directory_near(b["lat"], b["lon"], r))
+                           directory_rows=db.directory_near(b["lat"], b["lon"], r), products=products)
     added = db.upsert_leads(b["user_id"], res["leads"])
-    db.log(b["user_id"], "pool_refreshed", {"raw": res["raw_count"], "added": added, "errors": res["errors"]})
+    db.log(b["user_id"], "pool_refreshed", {"raw": res["raw_count"], "added": added, "errors": res["errors"],
+                                            "counts": res.get("counts")})
     return {"added": added, "raw_count": res["raw_count"], "errors": res["errors"]}
 
 

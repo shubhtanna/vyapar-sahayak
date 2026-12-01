@@ -99,12 +99,16 @@ def is_mobile(phone: str | None) -> bool:
 
 # ---------------------------------------------------------------- OpenStreetMap
 def build_overpass_query(lat: float, lon: float, radius_km: float, buyers: Iterable[BuyerType]) -> str:
+    """One clause per tag key (regex over values) — far lighter than one clause per value, so dense
+    cities don't time out. Results are capped at 300."""
     r = int(radius_km * 1000)
-    parts = []
+    by_key: dict[str, list[str]] = {}
     for b in buyers:
         for k, v in b.osm:
-            parts.append(f'  nwr["{k}"="{v}"](around:{r},{lat},{lon});')
-    return "[out:json][timeout:25];\n(\n" + "\n".join(parts) + "\n);\nout center tags 300;"
+            if v not in by_key.setdefault(k, []):
+                by_key[k].append(v)
+    parts = [f'  nwr["{k}"~"^({"|".join(vs)})$"](around:{r},{lat},{lon});' for k, vs in by_key.items()]
+    return "[out:json][timeout:20];\n(\n" + "\n".join(parts) + "\n);\nout center tags 300;"
 
 
 def match_buyer(tags: dict[str, str], buyers: list[BuyerType]) -> BuyerType | None:
@@ -140,17 +144,65 @@ def parse_overpass(data: dict[str, Any], buyers: list[BuyerType]) -> list[dict[s
 
 async def search_osm(lat: float, lon: float, radius_km: float, buyers: list[BuyerType],
                      client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    """Ask all mirrors at once; the first good answer wins (the public servers are often slow or down)."""
+    import asyncio
+
     q = build_overpass_query(lat, lon, radius_km, buyers)
-    last: Exception | None = None
-    for url in OVERPASS_URLS:
-        try:
-            r = await client.post(url, data={"data": q}, headers={"User-Agent": settings.http_user_agent})
+
+    async def one(url: str) -> list[dict[str, Any]]:
+        r = await client.post(url, data={"data": q}, headers={"User-Agent": settings.http_user_agent},
+                              timeout=30)
+        r.raise_for_status()
+        return parse_overpass(r.json(), buyers)
+
+    tasks = [asyncio.create_task(one(u)) for u in OVERPASS_URLS]
+    errors = []
+    try:
+        for fut in asyncio.as_completed(tasks):
+            try:
+                return await fut
+            except Exception as e:
+                errors.append(f"{type(e).__name__}: {e}")
+        raise RuntimeError("all Overpass mirrors failed: " + "; ".join(errors))
+    finally:
+        for t in tasks:
+            t.cancel()
+
+
+async def reverse_geocode(lat: float, lon: float) -> str | None:
+    """'Sector 21, Gurugram' from coordinates (OpenStreetMap Nominatim)."""
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.get("https://nominatim.openstreetmap.org/reverse",
+                            params={"lat": lat, "lon": lon, "format": "json", "zoom": 14, "accept-language": "en"},
+                            headers={"User-Agent": settings.http_user_agent})
             r.raise_for_status()
-            return parse_overpass(r.json(), buyers)
-        except Exception as e:
-            last = e
-            log.info("Overpass mirror %s failed: %s", url, e)
-    raise RuntimeError(f"all Overpass mirrors failed: {last}")
+            a = r.json().get("address", {})
+    except Exception as e:
+        log.warning("reverse geocode failed: %s", e)
+        return None
+    local = a.get("suburb") or a.get("neighbourhood") or a.get("village") or a.get("town")
+    city = a.get("city") or a.get("town") or a.get("county") or a.get("state_district")
+    parts = [p for p in (local, city) if p]
+    return ", ".join(dict.fromkeys(parts)) or None
+
+
+async def search_web(area: str, buyer_ids: list[str], products: str) -> list[dict[str, Any]]:
+    """Public business listings found by the AI's web search (needs the OpenAI key)."""
+    import hashlib
+
+    from . import ai
+
+    found = await ai.find_businesses_web(area, buyer_ids, products)
+    out = []
+    for b in found:
+        phone = normalize_phone(b.get("phone"))
+        key = phone or f"{b['name'].strip().lower()}|{(b.get('address') or '').strip().lower()}"
+        out.append({"source": "web", "source_id": hashlib.sha1(key.encode()).hexdigest()[:16],
+                    "name": b["name"].strip()[:80], "buyer_type": b["buyer_type"], "phone": phone,
+                    "address": (b.get("address") or "").strip()[:120] or None, "lat": None, "lon": None,
+                    "url": b.get("source_url")})
+    return out
 
 
 def search_directory(directory_rows: list[dict[str, Any]], buyer_ids: list[str]) -> list[dict[str, Any]]:
@@ -202,39 +254,60 @@ def score_leads(raw: list[dict[str, Any]], lat: float, lon: float, radius_km: fl
     """Distance, buyer priority and reachability decide the order. Removes duplicates."""
     seen: set[str] = set()
     out = []
-    for l in raw:
-        if l.get("lat") is None or l.get("lon") is None:
+    # map/directory entries first, so a web result for the same phone is the one dropped
+    for l in sorted(raw, key=lambda x: x.get("source") == "web"):
+        web = l.get("lat") is None or l.get("lon") is None
+        if web and l.get("source") != "web":
             continue
-        d = haversine_km(lat, lon, l["lat"], l["lon"])
-        if d > radius_km * 1.05:
+        d = None if web else haversine_km(lat, lon, l["lat"], l["lon"])
+        if d is not None and d > radius_km * 1.05:
             continue
-        key = l["phone"] or f'{(l.get("name") or "").strip().lower()}@{round(l["lat"], 3)},{round(l["lon"], 3)}'
-        if key in seen:
+        name_key = (l.get("name") or "").strip().lower()
+        key = l["phone"] or (f"{name_key}@{round(l['lat'], 3)},{round(l['lon'], 3)}" if not web
+                             else f"{name_key}|{(l.get('address') or '').lower()}")
+        if key in seen or (web and name_key and name_key in seen):
             continue
         seen.add(key)
+        if name_key:
+            seen.add(name_key)
         rank = buyer_order.index(l["buyer_type"]) if l["buyer_type"] in buyer_order else len(buyer_order)
         score = (1.0 - 0.15 * rank) + (0.6 if is_mobile(l["phone"]) else 0.3 if l["phone"] else 0.0)
         score += 0.2 if l.get("name") else -0.3
         score += 0.3 if l["source"] == "local" else 0.0  # seen on the ground by a real person
-        score += 0.5 * max(0.0, 1 - d / max(radius_km, 1))
+        score += 0.5 * max(0.0, 1 - d / max(radius_km, 1)) if d is not None else 0.2
         b = BUYERS.get(l["buyer_type"])
         reach = "WhatsApp/फ़ोन उपलब्ध" if is_mobile(l["phone"]) else ("फ़ोन उपलब्ध" if l["phone"] else "फ़ोन नहीं - जाकर मिलें")
-        out.append({**l, "distance_km": round(d, 1), "score": round(score, 3),
-                    "reason": f"{b.hi if b else l['buyer_type']} · {d:.1f} किमी · {reach}"})
-    out.sort(key=lambda x: (-x["score"], x["distance_km"]))
+        where = f"{d:.1f} किमी" if d is not None else "इंटरनेट लिस्टिंग (दूरी देखें)"
+        out.append({**l, "distance_km": round(d, 1) if d is not None else None, "score": round(score, 3),
+                    "reason": f"{b.hi if b else l['buyer_type']} · {where} · {reach}"})
+    out.sort(key=lambda x: (-x["score"], x["distance_km"] if x["distance_km"] is not None else 999))
     return out
 
 
 async def find_leads(lat: float, lon: float, radius_km: float, town: str, buyer_ids: list[str],
-                     directory_rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                     directory_rows: list[dict[str, Any]] | None = None, products: str = "",
+                     use_web: bool = True) -> dict[str, Any]:
+    """Map (OpenStreetMap), Google Places (if key), shared directory and web search (if OpenAI key), in parallel."""
+    import asyncio
+
     buyers = [BUYERS[b] for b in buyer_ids if b in BUYERS]
     raw: list[dict[str, Any]] = search_directory(directory_rows or [], buyer_ids)
-    errors = []
+    errors: list[str] = []
+    counts: dict[str, int] = {"local": len(raw)}
     async with httpx.AsyncClient(timeout=40) as client:
-        try:
-            raw += await search_osm(lat, lon, radius_km, buyers, client)
-        except Exception as e:
-            errors.append(f"osm: {e}")
-            log.warning("Overpass failed: %s", e)
-        raw += await search_google(lat, lon, radius_km, town, buyers, client)
-    return {"leads": score_leads(raw, lat, lon, radius_km, buyer_ids), "raw_count": len(raw), "errors": errors}
+        jobs = {"osm": search_osm(lat, lon, radius_km, buyers, client),
+                "google": search_google(lat, lon, radius_km, town, buyers, client)}
+        if use_web and town:
+            jobs["web"] = search_web(town, buyer_ids, products)
+        results = await asyncio.gather(*jobs.values(), return_exceptions=True)
+    for name, res in zip(jobs, results):
+        if isinstance(res, Exception):
+            errors.append(f"{name}: {res}")
+            log.warning("%s search failed: %s", name, res)
+            counts[name] = 0
+        else:
+            raw += res
+            counts[name] = len(res)
+    log.info("lead sources: %s", counts)
+    return {"leads": score_leads(raw, lat, lon, radius_km, buyer_ids), "raw_count": len(raw), "errors": errors,
+            "counts": counts}

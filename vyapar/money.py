@@ -65,6 +65,12 @@ MIGRATIONS = [
     ("businesses", "area_type", "TEXT"),      # village | town | city (for the rural target)
     ("businesses", "referred_by", "TEXT"),    # Sakhi / JECP code from the /start link
     ("items", "supplier_id", "INTEGER"),
+    # undo support: every saved hisaab batch can be reversed exactly
+    ("stock_moves", "batch", "TEXT"),
+    ("stock_moves", "applied", "REAL"),
+    ("udhaar", "batch", "TEXT"),
+    ("udhaar_payments", "batch", "TEXT"),
+    ("udhaar_payments", "udhaar_id", "INTEGER"),
 ]
 
 PLANS = {
@@ -131,6 +137,55 @@ def current_plan(db: DB, user_id: int) -> dict[str, Any]:
     if r and r["plan"] in PLANS and r["valid_until"] and date.fromisoformat(r["valid_until"]) >= datetime.now(IST).date():
         return {**PLANS[r["plan"]], "plan": r["plan"], "valid_until": r["valid_until"]}
     return {**PLANS["free"], "plan": "free", "valid_until": None}
+
+
+TRIAL_DAYS = 30
+
+
+def start_trial(db: DB, user_id: int, days: int = TRIAL_DAYS) -> bool:
+    """Pre-survey: 61% would pay only after a free trial. Every new business gets Plus free for 30 days, once."""
+    if db._conn.execute("SELECT 1 FROM subscriptions WHERE user_id=?", (user_id,)).fetchone():
+        return False
+    until = (datetime.now(IST).date() + timedelta(days=days)).isoformat()
+    with db.tx() as c:
+        c.execute("INSERT INTO subscriptions (user_id, plan, valid_until, updated_at) VALUES (?,?,?,?)",
+                  (user_id, "plus", until, now()))
+    db.log(user_id, "trial_started", {"days": days})
+    return True
+
+
+def ca_month_csv(db: DB, user_id: int, year: int, month: int) -> bytes:
+    """Month summary the owner can forward to their CA (pre-survey: 75% use a CA, mostly paid per filing)."""
+    start = f"{year:04d}-{month:02d}-01"
+    end = f"{year + (month == 12):04d}-{(month % 12) + 1:02d}-01"
+    c = db._conn
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["तारीख़ / Date", "प्रकार / Type", "माल / Item", "मात्रा / Qty", "इकाई / Unit", "पार्टी / Party",
+                "रकम ₹ / Amount"])
+    for r in c.execute("""SELECT substr(m.at,1,10) d, m.kind, i.name, m.qty, i.unit, p.name pn, m.amount
+                          FROM stock_moves m JOIN items i ON i.id=m.item_id LEFT JOIN parties p ON p.id=m.party_id
+                          WHERE m.user_id=? AND m.at>=? AND m.at<? AND m.kind IN ('sale','in') ORDER BY m.at""",
+                       (user_id, start, end)):
+        w.writerow([r["d"], "बिक्री / Sale" if r["kind"] == "sale" else "ख़रीद-बनाया / Purchase-made", r["name"],
+                    abs(r["qty"]), r["unit"], r["pn"] or "", r["amount"] or ""])
+    for r in c.execute("""SELECT u.given_on d, u.direction, p.name pn, u.amount FROM udhaar u JOIN parties p
+                          ON p.id=u.party_id WHERE u.user_id=? AND u.given_on>=? AND u.given_on<? ORDER BY u.given_on""",
+                       (user_id, start, end)):
+        w.writerow([r["d"], "उधार दिया / Credit given" if r["direction"] == "given" else "उधार लिया / Credit taken",
+                    "", "", "", r["pn"], r["amount"]])
+    for r in c.execute("""SELECT substr(x.at,1,10) d, p.name pn, x.amount FROM udhaar_payments x JOIN parties p
+                          ON p.id=x.party_id WHERE x.user_id=? AND x.at>=? AND x.at<? ORDER BY x.at""",
+                       (user_id, start, end)):
+        w.writerow([r["d"], "उधार वसूली / Credit received", "", "", "", r["pn"], r["amount"]])
+    tot = c.execute("""SELECT COALESCE(SUM(CASE WHEN kind='sale' THEN amount END),0),
+                              COALESCE(SUM(CASE WHEN kind='in' THEN amount END),0)
+                       FROM stock_moves WHERE user_id=? AND at>=? AND at<?""", (user_id, start, end)).fetchone()
+    w.writerow([])
+    w.writerow(["कुल बिक्री / Total sales (recorded)", "", "", "", "", "", tot[0]])
+    w.writerow(["कुल ख़रीद / Total purchases (recorded)", "", "", "", "", "", tot[1]])
+    w.writerow(["Self-declared by the owner in Vyapar Sahayak; not audited."])
+    return ("﻿" + out.getvalue()).encode("utf-8")
 
 
 def leads_cap(db: DB, user_id: int, default: int) -> int:

@@ -3,7 +3,8 @@
 Pluggable — set STT_PROVIDER in .env:
   sarvam  : Sarvam AI speech-to-text (Indian languages). Needs SARVAM_API_KEY.
   openai  : OpenAI transcription API. Needs OPENAI_API_KEY.
-  none    : voice disabled (default).
+  none    : voice disabled.
+Default: openai when OPENAI_API_KEY is set, otherwise none.
 Both API shapes follow each provider's public docs as we understood them on 1 Dec 2026;
 NOT yet run against the live services — test with real voice notes before the pilot.
 """
@@ -18,7 +19,8 @@ from . import config  # noqa: F401  (loads .env before the settings below are re
 
 log = logging.getLogger(__name__)
 
-PROVIDER = os.getenv("STT_PROVIDER", "none").lower()
+# Default: use OpenAI for voice whenever OPENAI_API_KEY is set (same key as the LLM).
+PROVIDER = (os.getenv("STT_PROVIDER") or ("openai" if os.getenv("OPENAI_API_KEY") else "none")).lower()
 SARVAM_URL = os.getenv("SARVAM_STT_URL", "https://api.sarvam.ai/speech-to-text")
 SARVAM_MODEL = os.getenv("SARVAM_STT_MODEL", "saarika:v2.5")
 OPENAI_URL = "https://api.openai.com/v1/audio/transcriptions"

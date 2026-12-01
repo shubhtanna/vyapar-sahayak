@@ -17,12 +17,14 @@ The owner tells the bot the day's business the way they'd write it in their bahi
 
 ## 3. Keys and accounts
 
+All keys go in `D:\VyaparSahayak\.env` — see [SETUP_KEYS.md](SETUP_KEYS.md).
+
 | Key (in `.env`) | Needed for Phase 2? | What it switches on | Status |
 | --- | --- | --- | --- |
-| `TELEGRAM_BOT_TOKEN` | **Yes** | The bot | Same as Phase 1 |
+| `TELEGRAM_BOT_TOKEN_PHASE2` | **Yes** | The Phase 2 bot (हिसाब + 💼 खाता) — a separate bot from Phase 1, same data | ✅ two-bot setup tested |
 | none | — | **Text entries** (Hindi, Hinglish, Hindi digits), stock, udhaar, restock maths, reminders, morning/evening messages | ✅ Works with no other key |
-| `ANTHROPIC_API_KEY` | Optional | **Photo reading** (register page, bill, stock list) and smarter reading of messy sentences | ⚠️ Code written to the documented API, not run live |
-| `STT_PROVIDER` + `SARVAM_API_KEY` **or** `OPENAI_API_KEY` | Optional | **Voice notes** → text | ⚠️ Not run live; check each provider's current API docs before the pilot |
+| `OPENAI_API_KEY` | Optional | **Photo reading** (register page, bill, stock list), smarter reading of messy sentences and number words ("दो हज़ार") | ⚠️ Request format tested against a fake server, not live |
+| same `OPENAI_API_KEY` | Optional | **Voice notes** → text (OpenAI transcription; `STT_PROVIDER=openai`) | ⚠️ Not run live; Sarvam still selectable with `STT_PROVIDER=sarvam` |
 | `HISAAB_HOUR` | Optional | Time of the evening "आज का हिसाब बताइए" nudge (default 20 = 8 pm IST) | ✅ |
 
 ## 4. Features, one by one

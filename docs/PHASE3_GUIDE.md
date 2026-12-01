@@ -8,9 +8,11 @@ Phase 2.1 finishes the daily habit (suppliers, family sharing, weekly profit). P
 
 ## 2. Keys and settings
 
+All keys go in `D:\VyaparSahayak\.env` — see [SETUP_KEYS.md](SETUP_KEYS.md).
+
 | Setting (in `.env`) | Needed? | What it switches on | Status |
 | --- | --- | --- | --- |
-| `TELEGRAM_BOT_TOKEN` | **Yes** | The bot | Same as before |
+| `TELEGRAM_BOT_TOKEN_PHASE2` | **Yes** | 💼 मेरा खाता lives in the Phase 2 bot; `/admin` works in both bots | ✅ |
 | `ADMIN_IDS` | For JECP staff | Comma-separated Telegram user IDs allowed to use `/admin`, `/approve`, exports | ✅ tested |
 | `PAYMENT_UPI_ID` | For Plus | The JECP UPI ID owners pay to (e.g. `jecp@okicici`) | ✅ flow tested · ❌ no real money moved |
 | none | — | Suppliers, family sharing, weekly card, business passport, loan readiness, consent | ✅ |
@@ -52,19 +54,19 @@ Run `python tools/unit_economics.py` (every input is an assumption at the top of
 | Plus (8% → 12% of actives × ₹99) | +7,920 | +1.19 L |
 | Lender referral fees (1% → 2% of actives/month × ₹50,000 × 1.5%) | +7,500 | +1.50 L |
 | **Earned revenue** | **+15,420** | **+2.69 L** |
-| Variable cost (AI ₹2 + voice ₹8 + Sakhi support ₹30 → ₹15 per active) | −40,000 | −2.50 L |
+| Variable cost (AI ₹5 + voice ₹8 + Sakhi support ₹30 → ₹15 per active) | −43,000 | −2.80 L |
 | Sakhi onboarding (₹100 per shop active at day 30) | −10,000 | −70,000 |
 | Fixed (team, infra) | −1.53 L | −4.15 L |
-| **Net before CSR** | **−1.88 L** | **−4.66 L** |
+| **Net before CSR** | **−1.91 L** | **−4.96 L** |
 | CSR / government onboarding grants (₹300 per new active) | +30,000 | +2.10 L |
-| **Net after CSR** | −1.58 L | −2.56 L |
+| **Net after CSR** | −1.61 L | −2.86 L |
 
 **What this says (put it on the slide as is):**
-- Per business, earned revenue (₹15 → ₹27/month) only passes variable cost (₹40 → ₹25) at around 10,000 businesses. The model is **not self-funding** at either scale; at pilot scale it is a JECP programme funded by CSR or government.
-- To break even at 10,000 without CSR you would need about 8% of businesses taking a loan **every month** (unrealistic) or about half on Plus. So a **third payer** is required: the most promising is **distributors / FMCG companies** paying for the verified rural shop directory and for orders routed to them (not built; to test in the pilot).
-- AI cost is not the problem (about ₹2 per business per month on Claude Haiku 5.5). **Human support (Sakhis) is the main cost** — and also the main reason adoption may work where free apps failed.
+- Per business, earned revenue (₹15 → ₹27/month) roughly meets variable cost (₹43 → ₹28) only at around 10,000 businesses. The model is **not self-funding** at either scale; at pilot scale it is a JECP programme funded by CSR or government.
+- To break even at 10,000 without CSR you would need about 8–9% of businesses taking a loan **every month** (unrealistic) or about half on Plus. So a **third payer** is required: the most promising is **distributors / FMCG companies** paying for the verified rural shop directory and for orders routed to them (not built; to test in the pilot).
+- AI cost is not the problem (about ₹5 per business per month on OpenAI gpt-5-mini, assumed). **Human support (Sakhis) is the main cost** — and also the main reason adoption may work where free apps failed.
 
-AI cost working (assumption): ~30 entries + ~10 pitches/posts a month ≈ 60k input + 12k output tokens. On Claude Haiku 5.5 ($0.10 / $0.50 per million): ≈ $0.012 ≈ ₹1. Photos add a little. Rounded up to ₹2. On the default Opus 5.5 ($4 / $20) the same is ≈ ₹40, so **set `LLM_MODEL=claude-haiku-5-5` for the pilot** and check quality.
+AI cost working (assumption): ~30 entries + ~10 pitches/posts a month ≈ 60k input + 12k output tokens, plus about as much again in reasoning tokens. At gpt-5-mini list prices seen on OpenAI's model page ($0.25 input / $2 output per million; recheck before quoting) that is ≈ $0.06 ≈ ₹5. Voice is extra (₹8 assumed in the calculator; OpenAI transcription price not verified).
 
 ## 6. What was tested
 
