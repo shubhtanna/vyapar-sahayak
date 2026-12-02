@@ -796,15 +796,22 @@ async def run_apps(apps: list[Application]) -> None:
     """Run several bots in one process (they share the same database)."""
     import asyncio
 
+    from . import health
+
+    names: list[str] = []
     for app in apps:
         await app.initialize()
         await app.start()
         await app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
         me = await app.bot.get_me()
+        names.append(f"@{me.username}")
         log.info("Bot @%s running (phase %s)", me.username, app.bot_data["phase"])
+    server = await health.start(names)  # only when the host gives a PORT (Render): keeps the service awake
     try:
         await asyncio.Event().wait()  # until Ctrl+C
     finally:
+        if server:
+            server.close()
         for app in apps:
             await app.updater.stop()
             await app.stop()
