@@ -11,7 +11,7 @@ from telegram.constants import ChatAction
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes, ConversationHandler,
                           MessageHandler, filters)
 
-from . import ai, bot_hisaab, bot_money, ledger, money, services
+from . import ai, bot_hisaab, bot_money, bot_plan, ledger, money, services
 from .bot_money import uid as owner_uid
 from .catalog import BUSINESS_TYPES, BUYERS
 from .config import IST, settings
@@ -25,14 +25,14 @@ db = DB()
 BTN_LEADS, BTN_MY, BTN_POST, BTN_STATS, BTN_ONLINE, BTN_PROFILE, BTN_ADD = (
     "🔍 नए ग्राहक", "📋 मेरे ग्राहक", "✍️ पोस्ट / लिस्टिंग", "📈 मेरी प्रगति", "🌐 ऑनलाइन दिखें", "⚙️ प्रोफ़ाइल",
     "📸 दुकान जोड़ें")
-MENU = ReplyKeyboardMarkup([[BTN_LEADS, BTN_MY], [bot_hisaab.BTN_WRITE, bot_hisaab.BTN_BOOK],
+MENU = ReplyKeyboardMarkup([[bot_plan.BTN_PLAN], [BTN_LEADS, BTN_MY], [bot_hisaab.BTN_WRITE, bot_hisaab.BTN_BOOK],
                            [BTN_ADD, BTN_POST], [BTN_STATS, BTN_ONLINE], [bot_money.BTN_ACCOUNT, BTN_PROFILE]],
                            resize_keyboard=True)
 # Two-bot setup: Phase 1 bot = new buyers; Phase 2 bot = hisaab + 💼 account (Phase 2.1 / 3)
-MENU_P1 = ReplyKeyboardMarkup([[BTN_LEADS, BTN_MY], [BTN_ADD, BTN_POST], [BTN_STATS, BTN_ONLINE], [BTN_PROFILE]],
-                              resize_keyboard=True)
-MENU_P2 = ReplyKeyboardMarkup([[bot_hisaab.BTN_WRITE, bot_hisaab.BTN_BOOK], [bot_money.BTN_ACCOUNT, BTN_PROFILE]],
-                              resize_keyboard=True)
+MENU_P1 = ReplyKeyboardMarkup([[bot_plan.BTN_PLAN], [BTN_LEADS, BTN_MY], [BTN_ADD, BTN_POST], [BTN_STATS, BTN_ONLINE],
+                               [BTN_PROFILE]], resize_keyboard=True)
+MENU_P2 = ReplyKeyboardMarkup([[bot_plan.BTN_PLAN], [bot_hisaab.BTN_WRITE, bot_hisaab.BTN_BOOK],
+                               [bot_money.BTN_ACCOUNT, BTN_PROFILE]], resize_keyboard=True)
 MENUS = {"1": MENU_P1, "2": MENU_P2, "all": MENU}
 
 
@@ -652,7 +652,14 @@ async def morning_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 await bot_hisaab.morning_ledger(ctx, b)
             except Exception as e:
                 log.warning("morning ledger failed for %s: %s", b["user_id"], e)
-        if not has(ctx, "1") or b.get("capacity") == "none" or db.shown_today(b["user_id"]) > 0:
+        if not has(ctx, "1"):
+            continue
+        try:  # Phase 1 bot: existing customers due to re-order come before strangers
+            await bot_plan.send_plan(b["chat_id"], b["user_id"], ctx, only_reorder=True,
+                                     quiet_if_empty=True)
+        except Exception as e:
+            log.warning("morning plan failed for %s: %s", b["user_id"], e)
+        if b.get("capacity") == "none" or db.shown_today(b["user_id"]) > 0:
             continue
         try:
             await send_leads(b["chat_id"], b["user_id"], ctx, intro="☀️ सुप्रभात! आज के नए ग्राहक:")
@@ -738,6 +745,7 @@ def build_app(phase_name: str = "all", token: str | None = None) -> Application:
     app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     app.add_handler(MessageHandler(filters.LOCATION, on_location_msg))
     app.add_handler(CallbackQueryHandler(on_photo_choice, pattern=r"^ph:"))
+    bot_plan.register(app)  # 📞 आज किसे फ़ोन करें — both bots
     if p2:  # Phase 2 + 2.1 + 3: hisaab and the money layer
         bot_hisaab.register(app)
         bot_money.register(app)

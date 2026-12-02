@@ -1,0 +1,21 @@
+<section id="a3tests" class="alt">
+<p class="eyebrow">APPENDIX A3 · HOW WE TESTED THE PRODUCT</p>
+<h2>128 automated tests and live checks with real AI</h2>
+<div class="row" style="align-items:flex-start;">
+<table class="tbl small" style="width:900px;">
+<tr><th style="width:42%;">Automated (offline)</th><th style="width:58%;">What it proves</th></tr>
+<tr><td>57 owner sentences</td><td>Hindi, Hinglish, number words (दो हज़ार, साढ़े तीन सौ), units (डिब्बा, मीटर, सेट, क्विंटल); questions are not saved as entries</td></tr>
+<tr><td>410 garbage inputs</td><td>Emojis, SQL text, huge numbers: nothing crashes</td></tr>
+<tr><td>Ledger and undo</td><td>Every entry type reverses exactly; stock never goes below zero</td></tr>
+<tr><td>Every button, both bots</td><td>Polite reply before sign-up; 27 stale or forged clicks touch no one else’s data</td></tr>
+<tr><td>Day in the life</td><td>Hardware trader: stock, sales, contractor udhaar, wrong sale undone</td></tr>
+</table>
+<div class="col grow" style="gap:14px;">
+<div class="card"><p class="k">LIVE, OPENAI GPT-5-MINI · 1 DEC 2026</p><p class="d">Sentences: 22/24, then <b>23/24</b> after fixes · Voice: <b>3/3</b> · Diary photo: <b>4/4</b> · Signboard: phone, address and type correct</p></div>
+<div class="card"><p class="k">SPEED VS ACCURACY</p><p class="d">Fast setting 2.5 s but 19/24 and a misread diary page → money records keep the ~6 s accurate setting</p></div>
+<div class="card hl"><p class="k">NOT YET TESTED</p><p class="d">Real handwriting, real Bhojpuri-accented voice, real buyers replying — all in the 60-day pilot</p></div>
+</div>
+</div>
+<p class="source">Test code: tests/ in our repository. Live samples were generated (synthetic speech and drawn diary pages).</p>
+<p class="pageno">A3</p>
+</section>

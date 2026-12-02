@@ -1,0 +1,105 @@
+:root {
+  --ink: #16213E;
+  --paper: #FBF7F0;
+  --paper2: #F2EADC;
+  --saffron: #D9661F;
+  --saffron-text: #A8480C;
+  --teal: #1E6F64;
+  --muted: #4A5160;
+  --line: #DCCFB9;
+  --soft: #FFFDF9;
+}
+
+body { font-family: 'Hind', Arial, sans-serif; color: var(--ink); }
+
+section {
+  background: var(--paper);
+  padding: 104px 128px 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  counter-increment: page;
+}
+section.alt { background: var(--paper2); }
+section.dark { background: var(--ink); color: #F6EFE3; }
+
+h1, h2, h3 { font-family: 'Poppins', Arial, sans-serif; color: var(--ink); }
+h1 { font-size: 92px; font-weight: 700; line-height: 1.05; }
+h2 { font-size: 56px; font-weight: 700; line-height: 1.12; }
+h3 { font-size: 30px; font-weight: 600; line-height: 1.2; }
+.dark h1, .dark h2, .dark h3 { color: #FBF7F0; }
+
+.eyebrow { font-family: 'Poppins', Arial, sans-serif; font-size: 24px; font-weight: 600; color: var(--saffron-text); letter-spacing: 2px; }
+.dark .eyebrow { color: #F2A25C; }
+.lead { font-size: 32px; line-height: 1.35; color: var(--muted); }
+.dark .lead { color: #D9D3C7; }
+p { font-size: 26px; line-height: 1.38; color: var(--muted); }
+.dark p { color: #D9D3C7; }
+li { font-size: 26px; line-height: 1.38; color: var(--muted); }
+b { color: var(--ink); }
+.dark b { color: #FBF7F0; }
+
+.source {
+  position: absolute; left: 128px; bottom: 56px; width: 1500px;
+  font-size: 24px; color: #6B6F78; line-height: 1.2;
+}
+.dark .source { color: #A7A9B4; }
+.pageno {
+  position: absolute; right: 128px; bottom: 56px; width: 120px; text-align: right;
+  font-family: 'Poppins', Arial, sans-serif; font-size: 24px; color: #8A8D96;
+}
+
+.row { display: flex; gap: 28px; }
+.col { display: flex; flex-direction: column; gap: 18px; }
+.grow { flex: 1; }
+
+.card {
+  background: var(--soft);
+  border: 2px solid var(--line);
+  border-radius: 18px;
+  padding: 26px 30px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.alt .card { background: #FFFDF9; }
+.card.hl { border-color: var(--saffron); border-width: 3px; }
+.card.teal { border-color: var(--teal); border-width: 3px; }
+.card .k { font-family: 'Poppins', Arial, sans-serif; font-size: 24px; font-weight: 600; color: var(--saffron-text); }
+.card .t { font-family: 'Poppins', Arial, sans-serif; font-size: 30px; font-weight: 600; color: var(--ink); line-height: 1.2; }
+.card .d { font-size: 25px; line-height: 1.36; color: var(--muted); }
+
+.big { font-family: 'Poppins', Arial, sans-serif; font-size: 84px; font-weight: 700; color: var(--saffron-text); line-height: 1; }
+.big.teal { color: var(--teal); }
+.stat .lbl { font-size: 25px; line-height: 1.3; color: var(--muted); }
+
+.tbl { font-size: 25px; color: var(--ink); width: 100%; }
+.tbl.small { font-size: 24px; }
+
+.pill {
+  display: inline-block; font-family: 'Poppins', Arial, sans-serif; font-size: 24px; font-weight: 600;
+  background: var(--ink); color: #FBF7F0; border-radius: 999px; padding: 6px 22px;
+}
+.pill.saffron { background: var(--saffron); color: #1B1206; }
+.pill.teal { background: var(--teal); color: #F4FBF9; }
+
+.bubble {
+  background: #FFFFFF; border: 2px solid var(--line); border-radius: 22px; padding: 20px 26px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.bubble.me { background: #E6F3EF; border-color: #B7D8CF; }
+.bubble .bt { font-size: 25px; line-height: 1.38; color: #22303F; }
+.bubble .bn { font-size: 24px; color: var(--teal); font-weight: 600; }
+.btnrow { display: flex; gap: 10px; }
+.tgbtn { font-size: 24px; color: #1E4E8C; background: #EEF3FA; border: 2px solid #CFDCEE; border-radius: 12px; padding: 6px 14px; }
+
+.statement { background: var(--saffron); }
+.statement h2, .statement h1 { color: #1B1206; }
+.statement p { color: #2B1A08; }
+
+.step { display: flex; gap: 18px; align-items: flex-start; }
+.stepn {
+  font-family: 'Poppins', Arial, sans-serif; font-size: 26px; font-weight: 700; color: #FBF7F0; background: var(--teal);
+  border-radius: 999px; width: 52px; height: 52px; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+
+@keyframes rise { from { opacity: 0; transform: translate(0px, 18px); } to { opacity: 1; transform: translate(0px, 0px); } }
+.anim { animation: rise 520ms ease-out both; animation-delay: calc(var(--i, 0) * 110ms); }

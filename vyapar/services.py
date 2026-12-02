@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
-from . import ai
+from . import ai, seasons
 from .catalog import BUSINESS_TYPES, BUYERS
 from .config import IST, settings
 from .db import DB
@@ -97,7 +97,8 @@ async def refresh_pool(db: DB, b: dict[str, Any], radius_km: float | None = None
     prof = b.get("profile") or {}
     products = ", ".join(prof.get("products") or []) or b.get("products") or ""
     res = await find_leads(b["lat"], b["lon"], r, b.get("town") or "", b.get("buyer_types") or [],
-                           directory_rows=db.directory_near(b["lat"], b["lon"], r), products=products)
+                           directory_rows=db.directory_near(b["lat"], b["lon"], r), products=products,
+                           season_buyers=seasons.boosted_buyers(b.get("btype")))
     added = db.upsert_leads(b["user_id"], res["leads"])
     db.log(b["user_id"], "pool_refreshed", {"raw": res["raw_count"], "added": added, "errors": res["errors"],
                                             "counts": res.get("counts")})

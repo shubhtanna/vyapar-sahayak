@@ -45,12 +45,23 @@ def _menu(ctx):
 
 
 # ------------------------------------------------------------------ entry -> confirm -> save
-async def show_confirm(msg, ctx: ContextTypes.DEFAULT_TYPE, entries: list[dict], source: str) -> None:
+async def show_confirm(msg, ctx: ContextTypes.DEFAULT_TYPE, entries: list[dict], source: str,
+                       uid: int | None = None) -> None:
+    from . import insights
+
     ctx.user_data["pending_entries"] = {"entries": entries, "source": source}
     lines = "\n".join(f"{i}. {ledger.describe(e)}" for i, e in enumerate(entries, 1))
+    # Udhaar guard: show the customer's payment habit BEFORE the credit is saved
+    guard = []
+    if uid is not None:
+        for e in entries:
+            if e.get("kind") == "udhaar_given" and e.get("party") and e.get("amount"):
+                guard.append(insights.credit_check(_db(), uid, e["party"], int(e["amount"]),
+                                                   int(e.get("days") or ledger.DEFAULT_CREDIT_DAYS))["note"])
+    extra = ("\n\n" + "\n".join(guard)) if guard else ""
     kb = InlineKeyboardMarkup([[IB("✅ सब सही, सेव करें", callback_data="en:save"),
                                 IB("❌ रद्द", callback_data="en:cancel")]])
-    await msg.reply_text(f"मैंने यह समझा 👇\n\n{lines}\n\nकुछ ग़लत हो तो ❌ दबाकर फिर से बोलें/लिखें।",
+    await msg.reply_text(f"मैंने यह समझा 👇\n\n{lines}{extra}\n\nकुछ ग़लत हो तो ❌ दबाकर फिर से बोलें/लिखें।",
                          reply_markup=kb)
 
 
@@ -62,7 +73,7 @@ async def handle_entry_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text
     _db().log(owner_uid(update), "hisaab_read", {"source": source, "reader": reader, "n": len(entries)})
     if not entries:
         return False
-    await show_confirm(update.message, ctx, entries, source)
+    await show_confirm(update.message, ctx, entries, source, uid=owner_uid(update))
     return True
 
 
@@ -119,7 +130,8 @@ async def book_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     kb = InlineKeyboardMarkup([
         [IB("📦 मेरा स्टॉक", callback_data="hb:stock"), IB("💰 किससे पैसे लेने हैं", callback_data="hb:recv")],
         [IB("📝 मुझे किसे देने हैं", callback_data="hb:pay"), IB("➕ अभी का स्टॉक बताएँ", callback_data="hb:open")],
-        [IB("🏭 सप्लायर / बनाने का समय", callback_data="hb:sup"), IB("💳 मेरी UPI ID", callback_data="hb:upi")]])
+        [IB("👥 ग्राहक कुंडली", callback_data="hb:cust"), IB("🏭 सप्लायर / समय", callback_data="hb:sup")],
+        [IB("💳 मेरी UPI ID", callback_data="hb:upi")]])
     await update.message.reply_text("📦 स्टॉक और उधार — क्या देखना है?", reply_markup=kb)
 
 
@@ -314,7 +326,7 @@ async def process_ledger_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE, b
         await update.effective_message.reply_text("🙁 फ़ोटो से साफ़ हिसाब नहीं पढ़ पाए। रोशनी में सीधी फ़ोटो भेजें, "
                                                   "या बोलकर बताइए।")
         return
-    await show_confirm(update.effective_message, ctx, entries, "photo")
+    await show_confirm(update.effective_message, ctx, entries, "photo", uid=owner_uid(update))
 
 
 async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:

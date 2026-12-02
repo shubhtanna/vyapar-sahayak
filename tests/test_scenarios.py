@@ -48,7 +48,7 @@ CASES = [
     ("बबलू ने डेढ़ हज़ार दिए", [("udhaar_paid", "बबलू", None, None, 1500)]),
     # owner took credit
     ("शर्मा जी से 5000 उधार लिया", [("udhaar_taken", "शर्मा जी", None, None, 5000)]),
-    ("Agarwal traders se 20 hazaar udhaar liya", [("udhaar_taken", "traders", None, None, 20000)]),
+    ("Agarwal traders se 20 hazaar udhaar liya", [("udhaar_taken", "Agarwal traders", None, None, 20000)]),
     # sales — survey businesses and units
     ("20 पैकेट हल्दी बेचा 1200 रुपये", [("sale", "हल्दी", 20, "packet", 1200)]),
     ("बीस पैकेट हल्दी बेचा बारह सौ रुपये", [("sale", "हल्दी", 20, "packet", 1200)]),

@@ -201,11 +201,31 @@ def _item_name(t: str) -> str | None:
     return ITEM_ALIASES.get(name.lower(), ITEM_ALIASES.get(words[0].lower(), name))
 
 
+HONORIFIC = r"(?:जी|ji|भाई|bhai|भैया|bhaiya|साहब|sahab|बाबू|babu)"
+_NOT_NAME = re.compile(r"^(?:\d.*|" + "|".join(p for _, p in UNITS) + r")$", re.I)
+
+
 def _party_before(marker: str, t: str) -> tuple[str | None, str]:
-    m = re.search(rf"([^\s\d,।]+(?:\s+(?:जी|ji|भाई|bhai|भैया|bhaiya))?)\s+(?:{marker}){END}", t, re.I)
+    """Customer name before को/ने/से: up to two words plus an honorific ('रामू ठेकेदार', 'गुप्ता जी',
+    'Sita Store'), never a number, unit, item or filler word."""
+    m = re.search(rf"((?:[^\s\d,।]+\s+){{0,2}}[^\s\d,।]+)\s+(?:{marker}){END}", t, re.I)
     if not m:
         return None, t
-    return m.group(1).strip(), t[:m.start()] + " " + t[m.end():]
+    words = m.group(1).split()
+    hon = words[-1] if re.fullmatch(HONORIFIC, words[-1], re.I) else None
+    core = words[:-1] if hon else words
+    keep: list[str] = []
+    for w in reversed(core):
+        lw = w.lower()
+        if len(keep) == 2 or lw in STOP or lw in ITEM_ALIASES or w in ITEM_ALIASES.values() or _NOT_NAME.match(w) \
+                or any(re.fullmatch(p, lw, re.I) for p in KW.values()):
+            break
+        keep.insert(0, w)
+    if not keep:
+        return None, t
+    name = " ".join(keep + ([hon] if hon else []))
+    start = m.start() + m.group(1).rfind(keep[0])
+    return name, t[:start] + " " + t[m.end():]
 
 
 def parse_clause(text: str, opening: bool = False) -> list[dict[str, Any]]:

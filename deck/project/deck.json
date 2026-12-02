@@ -1,0 +1,22 @@
+{
+  "v": 5,
+  "createdOnFiles": {"v": 1, "at": "2026-12-01T13:00:00+05:30"},
+  "lists": "css",
+  "format": {"v": 1, "shared": ["project/deck.css"]},
+  "title": "Vyapar Sahayak — Round 2 Deck",
+  "cover": "cover",
+  "order": ["cover", "answer", "insight", "segment", "diagnosis", "wedge", "p1demo", "path", "p2demo", "model", "economics", "gtm", "validation", "risks", "ask", "a1survey", "a2econ", "a3tests", "a4field", "a5sources"],
+  "sections": {
+    "s1": {"description": "The answer and what owners told us", "start": "cover"},
+    "s2": {"description": "Segment, diagnosis and the wedge", "start": "segment"},
+    "s3": {"description": "Path to the full product", "start": "path"},
+    "s4": {"description": "Who pays and the unit economics", "start": "model"},
+    "s5": {"description": "Go-to-market, validation and risks", "start": "gtm"},
+    "s6": {"description": "Appendix: survey, economics, tests, field kit, sources", "start": "a1survey"}
+  },
+  "faces": {
+    "poppins": {"family": "Poppins", "href": "https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&display=swap"},
+    "hind": {"family": "Hind", "href": "https://fonts.googleapis.com/css2?family=Hind:wght@400;500;600&display=swap"}
+  },
+  "designSystems": []
+}

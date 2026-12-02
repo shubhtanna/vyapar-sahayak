@@ -250,8 +250,9 @@ async def search_google(lat: float, lon: float, radius_km: float, town: str, buy
 
 # ---------------------------------------------------------------- ranking
 def score_leads(raw: list[dict[str, Any]], lat: float, lon: float, radius_km: float,
-                buyer_order: list[str]) -> list[dict[str, Any]]:
-    """Distance, buyer priority and reachability decide the order. Removes duplicates."""
+                buyer_order: list[str], season_buyers: set[str] | None = None) -> list[dict[str, Any]]:
+    """Distance, buyer priority, reachability and season decide the order. Removes duplicates."""
+    season_buyers = season_buyers or set()
     seen: set[str] = set()
     out = []
     # map/directory entries first, so a web result for the same phone is the one dropped
@@ -275,18 +276,21 @@ def score_leads(raw: list[dict[str, Any]], lat: float, lon: float, radius_km: fl
         score += 0.2 if l.get("name") else -0.3
         score += 0.3 if l["source"] == "local" else 0.0  # seen on the ground by a real person
         score += 0.5 * max(0.0, 1 - d / max(radius_km, 1)) if d is not None else 0.2
+        in_season = l["buyer_type"] in season_buyers
+        score += 0.35 if in_season else 0.0  # buyers who buy more this month go first
         b = BUYERS.get(l["buyer_type"])
         reach = "WhatsApp/फ़ोन उपलब्ध" if is_mobile(l["phone"]) else ("फ़ोन उपलब्ध" if l["phone"] else "फ़ोन नहीं - जाकर मिलें")
         where = f"{d:.1f} किमी" if d is not None else "इंटरनेट लिस्टिंग (दूरी देखें)"
         out.append({**l, "distance_km": round(d, 1) if d is not None else None, "score": round(score, 3),
-                    "reason": f"{b.hi if b else l['buyer_type']} · {where} · {reach}"})
+                    "reason": f"{b.hi if b else l['buyer_type']} · {where} · {reach}"
+                              + (" · 🗓️ इस मौसम में ज़्यादा ख़रीद" if in_season else "")})
     out.sort(key=lambda x: (-x["score"], x["distance_km"] if x["distance_km"] is not None else 999))
     return out
 
 
 async def find_leads(lat: float, lon: float, radius_km: float, town: str, buyer_ids: list[str],
                      directory_rows: list[dict[str, Any]] | None = None, products: str = "",
-                     use_web: bool = True) -> dict[str, Any]:
+                     use_web: bool = True, season_buyers: set[str] | None = None) -> dict[str, Any]:
     """Map (OpenStreetMap), Google Places (if key), shared directory and web search (if OpenAI key), in parallel."""
     import asyncio
 
@@ -309,5 +313,6 @@ async def find_leads(lat: float, lon: float, radius_km: float, town: str, buyer_
             raw += res
             counts[name] = len(res)
     log.info("lead sources: %s", counts)
-    return {"leads": score_leads(raw, lat, lon, radius_km, buyer_ids), "raw_count": len(raw), "errors": errors,
+    return {"leads": score_leads(raw, lat, lon, radius_km, buyer_ids, season_buyers), "raw_count": len(raw),
+            "errors": errors,
             "counts": counts}
