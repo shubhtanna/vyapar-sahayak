@@ -10,14 +10,14 @@ Both bots run in one Render **web service** (free plan). The service also serves
 
 | Variable | Value |
 | --- | --- |
-| `TELEGRAM_BOT_TOKEN_PHASE1` | token of @mechant1bot (from your local `.env`) |
-| `TELEGRAM_BOT_TOKEN_PHASE2` | token of @marchant2bot |
+| `TELEGRAM_BOT_TOKEN_PHASE1` | token of @NayeGrahakBot (from your local `.env`) |
+| `TELEGRAM_BOT_TOKEN_PHASE2` | token of @HisaabSahayakBot |
 | `OPENAI_API_KEY` | your `sk-…` key |
-| `PHASE1_BOT_USERNAME` | `mechant1bot` |
-| `PHASE2_BOT_USERNAME` | `marchant2bot` |
+| `PHASE1_BOT_USERNAME` | `NayeGrahakBot` |
+| `PHASE2_BOT_USERNAME` | `HisaabSahayakBot` |
 | `ADMIN_IDS` | your Telegram user ID (optional) |
 
-4. Click **Apply**. The first build takes about 3–5 minutes. When the log shows `Bot @mechant1bot running` and `Bot @marchant2bot running`, it is live.
+4. Click **Apply**. The first build takes about 3–5 minutes. When the log shows `Bot @NayeGrahakBot running` and `Bot @HisaabSahayakBot running`, it is live.
 
 If you create the service by hand instead: Runtime **Python**, Build `pip install -r requirements-prod.txt`, Start `python run_bot.py`, Health check path `/`, and add the variables from `render.yaml`.
 
@@ -38,8 +38,14 @@ If you create the service by hand instead: Runtime **Python**, Build `pip instal
 
 Send the two bot links and the repo link:
 
-- Phase 1 (new buyers, call list): https://t.me/mechant1bot
-- Phase 2 (hisaab, udhaar, account): https://t.me/marchant2bot
+- Phase 1 (new buyers, call list): https://t.me/NayeGrahakBot
+- Phase 2 (hisaab, udhaar, account): https://t.me/HisaabSahayakBot
 - Code: https://github.com/shubhtanna/vyapar-sahayak
 
 Tell them to send `/start` to either bot, and that data may reset when the service restarts.
+
+## 5. Live deployment (2 Dec 2026)
+
+- Service: https://vyapar-sahayak.onrender.com (health page; UptimeRobot monitor target)
+- Phase 1 bot: https://t.me/NayeGrahakBot
+- Phase 2 bot: https://t.me/HisaabSahayakBot
