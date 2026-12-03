@@ -48,6 +48,21 @@ async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, bo
             pass
 
 
+async def keep_awake(url: str, every_s: int = 600) -> None:
+    """Ping our own public URL so the free Render service never counts as idle (it sleeps after 15 min).
+    Render sets RENDER_EXTERNAL_URL. UptimeRobot on the same URL is a second safety net."""
+    import httpx
+
+    async with httpx.AsyncClient(timeout=30) as c:
+        while True:
+            await asyncio.sleep(every_s)
+            try:
+                r = await c.get(url)
+                log.info("keep-awake ping %s -> %s", url, r.status_code)
+            except Exception as e:  # never let a failed ping stop the bots
+                log.warning("keep-awake ping failed: %s", e)
+
+
 async def start(bots: list[str], port: int | None = None) -> asyncio.AbstractServer | None:
     """Start the health server when a PORT is provided (Render sets it). Returns None when not needed."""
     port = port or int(os.getenv("PORT", "0") or 0)
@@ -55,4 +70,8 @@ async def start(bots: list[str], port: int | None = None) -> asyncio.AbstractSer
         return None
     server = await asyncio.start_server(lambda r, w: _handle(r, w, bots), host="0.0.0.0", port=port)
     log.info("Health page on port %s", port)
+    own_url = os.getenv("RENDER_EXTERNAL_URL") or os.getenv("KEEP_AWAKE_URL")
+    if own_url:
+        server._keep_awake_task = asyncio.create_task(keep_awake(own_url.rstrip("/") + "/"))  # keep a reference
+        log.info("Keep-awake ping to %s every 10 min", own_url)
     return server

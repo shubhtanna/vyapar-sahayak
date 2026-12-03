@@ -27,3 +27,36 @@ def test_health_page_get_head_and_bad_clients():
         assert await health.start(["x"], port=0) is None  # no PORT (laptop): no server
 
     asyncio.run(go())
+
+
+
+def test_keep_awake_pings_own_url(monkeypatch):
+    import httpx
+
+    hits = []
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url):
+            hits.append(url)
+            if len(hits) == 2:
+                raise httpx.ConnectError("boom")  # a failed ping must not stop the loop
+            return type("R", (), {"status_code": 200})()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+
+    async def go():
+        task = asyncio.create_task(health.keep_awake("https://x.onrender.com/", every_s=0.02))
+        await asyncio.sleep(0.2)
+        task.cancel()
+
+    asyncio.run(go())
+    assert len(hits) >= 3 and set(hits) == {"https://x.onrender.com/"}
