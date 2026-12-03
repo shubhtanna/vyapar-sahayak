@@ -62,7 +62,7 @@ CONSENT_TEXT_P2 = (
     "आप बोलकर, लिखकर या फ़ोटो से रोज़ का हिसाब बताइए — मैं स्टॉक, बिक्री और उधार संभालूँगा, "
     "बताऊँगा कि कौन-सा माल ख़त्म होने वाला है और किससे पैसे लेने हैं।\n\n"
     "🔒 आपकी जानकारी सिर्फ़ यह सेवा देने के लिए रखी जाएगी, किसी को बेची नहीं जाएगी। "
-    "कभी भी /delete लिखकर सब मिटा सकते हैं।\n\nपहले आपके व्यापार के बारे में 2 मिनट — शुरू करें?"
+    "कभी भी /delete लिखकर सब मिटा सकते हैं।\n\nबस 4 छोटे सवाल (1 मिनट) — शुरू करें?"
 )
 
 
@@ -75,6 +75,17 @@ def other_bot_hint(ctx) -> str:
     if phase(ctx) == "2" and os.getenv("PHASE1_BOT_USERNAME"):
         return f"\n\n🔍 नए ग्राहक ढूँढने के लिए: @{os.getenv('PHASE1_BOT_USERNAME').lstrip('@')}"
     return ""
+
+
+# Which questions each sign-up path asks. The Hisaab bot never asks about buyers, delivery radius or capacity.
+FLOWS = {"p1": ["name", "btype", "products", "location", "buyers", "radius"],
+         "p2": ["name", "btype", "owner", "area"],
+         "resume": ["products", "location", "buyers", "radius"]}  # Hisaab user opening the Grahak bot
+
+
+def _step(ctx, key: str) -> str:
+    order = FLOWS[ctx.user_data.get("onb", {}).get("flow", "p1")]
+    return f"{order.index(key) + 1}/{len(order)} · " if key in order else ""
 
 
 def _grid(buttons: list[IB], per_row: int = 2) -> InlineKeyboardMarkup:
@@ -90,6 +101,15 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not redo and owner_uid(update) == update.effective_user.id and db.get_business(owner_uid(update)):
         # Already registered (possibly through the other bot): no need to onboard again
         b = db.get_business(owner_uid(update))
+        if phase(ctx) == "1" and services.needs_buyer_setup(b):
+            keep = ("biz_name", "btype", "products", "consent_at", "owner_gender", "area_type", "referred_by", "town")
+            ctx.user_data["onb"] = {**{k: b.get(k) for k in keep}, "flow": "resume",
+                                    "buyer_types": list(BUSINESS_TYPES.get(b.get("btype") or "other",
+                                                                           BUSINESS_TYPES["other"]).buyers)}
+            await update.effective_message.reply_text(
+                f"🙏 {b['biz_name']} — आपका व्यापार हिसाब वाले बॉट से पहले से जुड़ा है।\n"
+                "नए ग्राहक ढूँढने के लिए बस 4 छोटे सवाल और।")
+            return await _ask_products(update.effective_message, ctx)
         hello = ("📒 नमस्ते! बोलकर, लिखकर या फ़ोटो से आज का हिसाब बताइए।" if phase(ctx) == "2"
                  else "🔍 नमस्ते! '🔍 नए ग्राहक' दबाइए।")
         await update.effective_message.reply_text(f"🙏 {b['biz_name']} — आपका स्वागत है।\n{hello}{other_bot_hint(ctx)}",
@@ -118,15 +138,15 @@ async def on_consent(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         await q.edit_message_text("ठीक है 🙏 जब चाहें /start लिखकर शुरू करें।")
         return ConversationHandler.END
     ctx.user_data["onb"] = {"consent_at": datetime.now(IST).isoformat(timespec="seconds"),
-                            "referred_by": ctx.user_data.get("ref")}
-    await q.edit_message_text("1/6 · आपके व्यापार / दुकान / यूनिट का नाम क्या है?\n(जैसे: श्याम मसाला उद्योग)")
+                            "referred_by": ctx.user_data.get("ref"), "flow": "p2" if phase(ctx) == "2" else "p1"}
+    await q.edit_message_text(f"{_step(ctx, 'name')}आपके व्यापार / दुकान / यूनिट का नाम क्या है?\n(जैसे: श्याम मसाला उद्योग)")
     return NAME
 
 
 async def on_name(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     ctx.user_data["onb"]["biz_name"] = update.message.text.strip()[:80]
     btns = [IB(t.hi, callback_data=f"bt:{t.id}") for t in BUSINESS_TYPES.values()]
-    await update.message.reply_text("2/6 · आप क्या काम करते हैं? एक चुनें 👇", reply_markup=_grid(btns))
+    await update.message.reply_text(f"{_step(ctx, 'btype')}आप क्या काम करते हैं? एक चुनें 👇", reply_markup=_grid(btns))
     return BTYPE
 
 
@@ -136,16 +156,25 @@ async def on_btype(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     bt = BUSINESS_TYPES[q.data.split(":", 1)[1]]
     ctx.user_data["onb"]["btype"] = bt.id
     ctx.user_data["onb"]["buyer_types"] = list(bt.buyers)
+    if ctx.user_data["onb"].get("flow") == "p2":  # Hisaab bot: no products/location/buyer questions
+        await q.edit_message_text(f"✔️ {bt.hi}")
+        return await _ask_owner(q.message, ctx)
+    return await _ask_products(q.message, ctx, edit=q, prefix=f"✔️ {bt.hi}\n\n")
+
+
+async def _ask_products(msg, ctx, edit=None, prefix: str = "") -> int:
+    bt = BUSINESS_TYPES.get(ctx.user_data["onb"].get("btype") or "other", BUSINESS_TYPES["other"])
     ex = f"\n(जैसे: {bt.example_products})" if bt.example_products else ""
-    await q.edit_message_text(f"✔️ {bt.hi}\n\n3/6 · आप कौन-कौन सा माल बनाते / बेचते हैं? लिखकर भेजें।{ex}",
-                              reply_markup=InlineKeyboardMarkup([[IB("⏭️ छोड़ें", callback_data="prod:skip")]]))
+    text = f"{prefix}{_step(ctx, 'products')}आप कौन-कौन सा माल बनाते / बेचते हैं? लिखकर भेजें।{ex}"
+    kb = InlineKeyboardMarkup([[IB("⏭️ छोड़ें", callback_data="prod:skip")]])
+    await (edit.edit_message_text(text, reply_markup=kb) if edit else msg.reply_text(text, reply_markup=kb))
     return PRODUCTS
 
 
 async def _ask_location(msg, ctx) -> int:
     kb = ReplyKeyboardMarkup([[KeyboardButton("📍 मेरी लोकेशन भेजें", request_location=True)]],
                              resize_keyboard=True, one_time_keyboard=True)
-    await msg.reply_text("4/6 · आपका काम कहाँ है?\nदुकान/यूनिट पर हों तो नीचे 📍 बटन दबाएँ, "
+    await msg.reply_text(f"{_step(ctx, 'location')}आपका काम कहाँ है?\nदुकान/यूनिट पर हों तो नीचे 📍 बटन दबाएँ, "
                          "नहीं तो कस्बे/गाँव का नाम लिखें (जैसे: देवरिया, सलेमपुर)।", reply_markup=kb)
     return LOCATION
 
@@ -174,7 +203,7 @@ async def on_location(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         onb["town"] = update.message.text.strip()[:60]
         await update.message.reply_text(f"✔️ {onb['town']}", reply_markup=ReplyKeyboardRemove())
     await update.message.reply_text(
-        "5/6 · आपका माल कौन खरीदता है / खरीद सकता है? जितने सही हों सब चुनें, फिर 'आगे बढ़ें' दबाएँ।",
+        f"{_step(ctx, 'buyers')}आपका माल कौन खरीदता है / खरीद सकता है? जितने सही हों सब चुनें, फिर 'आगे बढ़ें' दबाएँ।",
         reply_markup=_buyers_kb(onb["buyer_types"]))
     return BUYERS_SEL
 
@@ -189,7 +218,7 @@ async def on_buyer_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int
     await q.answer()
     if choice == "done":
         btns = [IB(f"{k} किमी", callback_data=f"rad:{k}") for k in (5, 10, 25, 50)]
-        await q.edit_message_text("6/6 · आप कितनी दूर तक माल पहुँचा सकते हैं?", reply_markup=_grid(btns, 4))
+        await q.edit_message_text(f"{_step(ctx, 'radius')}आप कितनी दूर तक माल पहुँचा सकते हैं?", reply_markup=_grid(btns, 4))
         return RADIUS
     sel = onb["buyer_types"]
     sel.remove(choice) if choice in sel else sel.append(choice)
@@ -213,12 +242,18 @@ async def on_capacity(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.callback_query
     await q.answer()
     ctx.user_data["onb"]["capacity"] = q.data.split(":")[1]
-    await q.edit_message_text("दो छोटे सवाल और (इससे JECP महिलाओं और गाँव के व्यापार की बेहतर मदद कर पाता है):\n\n"
-                              "काम कौन चलाता है?",
-                              reply_markup=InlineKeyboardMarkup([[IB("👩 महिला", callback_data="own:woman"),
-                                                                  IB("👨 पुरुष", callback_data="own:man")],
-                                                                 [IB("👫 दोनों मिलकर", callback_data="own:both"),
-                                                                  IB("⏭️ नहीं बताना", callback_data="own:skip")]]))
+    if ctx.user_data["onb"].get("flow") == "resume":  # owner/area were answered in the Hisaab bot
+        return await _finish_grahak(update, ctx)
+    await q.edit_message_text("दो छोटे सवाल और (इससे JECP महिलाओं और गाँव के व्यापार की बेहतर मदद कर पाता है)।")
+    return await _ask_owner(q.message, ctx)
+
+
+async def _ask_owner(msg, ctx) -> int:
+    await msg.reply_text(f"{_step(ctx, 'owner')}काम कौन चलाता है?",
+                         reply_markup=InlineKeyboardMarkup([[IB("👩 महिला", callback_data="own:woman"),
+                                                             IB("👨 पुरुष", callback_data="own:man")],
+                                                            [IB("👫 दोनों मिलकर", callback_data="own:both"),
+                                                             IB("⏭️ नहीं बताना", callback_data="own:skip")]]))
     return OWNER
 
 
@@ -227,7 +262,7 @@ async def on_owner(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     await q.answer()
     v = q.data.split(":")[1]
     ctx.user_data["onb"]["owner_gender"] = None if v == "skip" else v
-    await q.edit_message_text("आपका काम कहाँ है?",
+    await q.edit_message_text(f"{_step(ctx, 'area')}आपका काम गाँव, कस्बे या शहर में है?",
                               reply_markup=InlineKeyboardMarkup([[IB("🌾 गाँव", callback_data="area:village"),
                                                                   IB("🏘️ कस्बा", callback_data="area:town"),
                                                                   IB("🏙️ शहर", callback_data="area:city")]]))
@@ -239,6 +274,38 @@ async def on_area(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     await q.answer()
     onb = ctx.user_data["onb"]
     onb["area_type"] = q.data.split(":")[1]
+    if onb.get("flow") == "p2":
+        return await _finish_hisaab(update, ctx)
+    return await _finish_grahak(update, ctx)
+
+
+async def _finish_hisaab(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    """Hisaab bot sign-up: save at once (no AI profile, no buyer search) and go straight to today's stock."""
+    q = update.callback_query
+    onb = {k: v for k, v in ctx.user_data.pop("onb", {}).items() if k != "flow"}
+    b = services.finish_hisaab_onboarding(db, owner_uid(update), q.message.chat_id, onb)
+    await q.edit_message_text(f"✅ {b['biz_name']} का खाता तैयार है।")
+    await q.message.reply_text(
+        "अब से आप यहाँ:\n"
+        f"• {bot_hisaab.BTN_WRITE} — बोलकर, लिखकर या डायरी की फ़ोटो से बिक्री, ख़रीद और उधार\n"
+        f"• {bot_hisaab.BTN_BOOK} — कौन-सा माल ख़त्म होने वाला है, किससे कितने पैसे लेने हैं\n"
+        f"• {bot_plan.BTN_PLAN} — आज किससे पैसे माँगें, कौन दोबारा माल लेगा\n"
+        f"• {bot_money.BTN_ACCOUNT} — हफ़्ते का हिसाब, CA के लिए रिपोर्ट\n\n"
+        "हर सुबह बकाया उधार और कम स्टॉक की याद, हर शाम दिन का हिसाब।" + other_bot_hint(ctx),
+        reply_markup=menu(ctx))
+    p = money.current_plan(db, owner_uid(update))
+    if p["plan"] == "plus":
+        await q.message.reply_text(f"🎁 पहले 30 दिन प्लस मुफ़्त ({p['valid_until']} तक)। कोई पैसा नहीं, "
+                                   "कुछ अपने-आप नहीं कटेगा।")
+    ctx.user_data["mode"] = "opening"
+    await q.message.reply_text(bot_hisaab.OPENING_HELP, parse_mode="Markdown")
+    return ConversationHandler.END
+
+
+async def _finish_grahak(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    q = update.callback_query
+    onb = ctx.user_data["onb"]
+    onb.pop("flow", None)
     await q.edit_message_text("🙏 धन्यवाद! आपका व्यापार समझ रहे हैं और आसपास के ग्राहक ढूँढ रहे हैं… (30 सेकंड)")
     await ctx.bot.send_chat_action(q.message.chat_id, ChatAction.TYPING)
     b = await services.finish_onboarding(db, owner_uid(update), q.message.chat_id, onb)
@@ -248,16 +315,11 @@ async def on_area(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         await q.message.reply_text(f"🎁 पहले 30 दिन प्लस मुफ़्त ({p['valid_until']} तक): रोज़ "
                                    f"{p['leads_per_day']} नए ग्राहक। कोई पैसा नहीं, कुछ अपने-आप नहीं कटेगा।")
     bt = BUSINESS_TYPES.get(b.get("btype") or "other")
-    if bt and bt.b2c and phase(ctx) != "2":
+    if bt and bt.b2c:
         await q.message.reply_text(
             "💡 आप ज़्यादातर आम ग्राहकों को बेचते हैं। इसलिए पहले '🌐 ऑनलाइन दिखें' से Google पर मुफ़्त लिस्टिंग "
             "बनाइए और '✍️ पोस्ट / लिस्टिंग' से WhatsApp स्टेटस/ग्रुप के लिए ऑफ़र लिखवाइए। नीचे वे संस्थाएँ "
             "(स्कूल, दफ़्तर, होटल…) मिलेंगी जो एक साथ ज़्यादा माल ले सकती हैं।")
-    if phase(ctx) == "2":  # hisaab bot: start with today's stock instead of buyers
-        ctx.user_data.pop("onb", None)
-        ctx.user_data["mode"] = "opening"
-        await q.message.reply_text(bot_hisaab.OPENING_HELP, parse_mode="Markdown")
-        return ConversationHandler.END
     if b.get("lat") is None:
         await q.message.reply_text("⚠️ आपकी जगह नक्शे पर नहीं मिली। ⚙️ प्रोफ़ाइल से लोकेशन 📍 भेज दीजिए।")
     elif onb["capacity"] == "none":
@@ -417,7 +479,8 @@ async def profile(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     kb = InlineKeyboardMarkup([[IB("✏️ फिर से बताएँ", callback_data="prof:redo")],
                                [IB("🗑️ मेरा सारा डेटा मिटाएँ", callback_data="prof:delete")]])
-    await update.message.reply_text(services.profile_text(b), reply_markup=kb)
+    text = services.hisaab_profile_text(b) if phase(ctx) == "2" else services.profile_text(b)
+    await update.message.reply_text(text, reply_markup=kb)
 
 
 async def on_profile_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int | None:

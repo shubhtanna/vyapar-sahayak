@@ -31,6 +31,7 @@ All keys go in `D:\VyaparSahayak\.env` — see [SETUP_KEYS.md](SETUP_KEYS.md).
 
 | # | Feature | What the owner does | What the bot does | Key needed | Tested? |
 | --- | --- | --- | --- | --- | --- |
+| 0 | **Sign-up (Hisaab bot only)** | Taps `/start`, answers 4 button questions: name, type of work, who runs it, village/town/city | Saves the business instantly (no AI profile, no map search), shows what the bot does, then asks for today's stock. Never asks about buyers, delivery radius or capacity. If the same owner later opens the Grahak bot, it asks only the 4 buyer questions (माल, जगह, ख़रीदार, दूरी) | None | ✅ tested (3 Dec 2026) |
 | 1 | **Opening stock** (📦 स्टॉक / उधार → ➕ अभी का स्टॉक) | Says or types "हल्दी 40 पैकेट, मिर्च 25 पैकेट" | Reads every item, shows them, saves on ✅ | None | ✅ |
 | 2 | **Daily entry** (📒 हिसाब लिखें) | Types / speaks "आज 30 पैकेट हल्दी बनाया, 20 पैकेट बेचा 1200 रुपये" | Splits into entries, reads back in Hindi, saves only on **✅ सब सही** | None (voice/photo need keys) | ✅ text · ⚠️ voice · ⚠️ photo |
 | 3 | **Auto-catch** | Just types a hisaab line anywhere, without pressing a button | Recognises it as an entry; ordinary questions still go to advice | None | ✅ |

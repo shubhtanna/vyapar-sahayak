@@ -58,6 +58,34 @@ def profile_text(b: dict[str, Any]) -> str:
     )
 
 
+def hisaab_profile_text(b: dict[str, Any]) -> str:
+    """Profile as the Hisaab bot shows it: who you are, nothing about buyers or delivery radius."""
+    bt = BUSINESS_TYPES.get(b.get("btype") or "other", BUSINESS_TYPES["other"])
+    return f"📒 {b.get('biz_name')}\nकाम: {bt.hi}" + (f"\nजगह: {b['town']}" if b.get("town") else "")
+
+
+def needs_buyer_setup(b: dict[str, Any] | None) -> bool:
+    """True for a business that signed up through the Hisaab bot and never answered the buyer questions."""
+    return bool(b) and b.get("capacity") is None and b.get("lat") is None
+
+
+def finish_hisaab_onboarding(db: DB, user_id: int, chat_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    """Phase 2 sign-up: save the business at once. No AI profile, no map search, no lead pool — the Hisaab bot
+    needs none of them. Anything already saved (e.g. buyer setup from the Grahak bot) is kept."""
+    from .money import start_trial
+
+    old = db.get_business(user_id) or {}
+    bt = BUSINESS_TYPES.get(data.get("btype") or "other", BUSINESS_TYPES["other"])
+    merged = {**old, **{k: v for k, v in data.items() if v is not None}}
+    if not merged.get("buyer_types"):
+        merged["buyer_types"] = list(bt.buyers)
+    merged["consent_at"] = merged.get("consent_at") or datetime.now(IST).isoformat(timespec="seconds")
+    db.save_business(user_id, chat_id, merged)
+    db.log(user_id, "onboarded", {"btype": merged.get("btype"), "via": "hisaab"})
+    start_trial(db, user_id)
+    return db.get_business(user_id)
+
+
 async def resolve_location(data: dict[str, Any]) -> bool:
     if data.get("lat") is not None and data.get("lon") is not None:
         if not data.get("town"):  # location was shared: name the area so web search and the profile can use it

@@ -102,14 +102,65 @@ def test_onboarding_on_phase2_bot_asks_for_stock(monkeypatch):
         s2 = lambda u: a2.process_update(Update.de_json(u, a2.bot))  # noqa: E731
         await s2(msg("/start"))
         assert any("हिसाब" in t for t in sent_to(OWNER))  # Phase 2 welcome text
-        for u in [cb("consent:yes"), msg("श्याम मसाला"), cb("bt:masala"), msg("हल्दी"), msg("Deoria"),
-                  cb("by:done"), cb("rad:10"), cb("cap:double"), cb("own:woman"), cb("area:village")]:
+        calls = []
+
+        async def no_ai(*a, **k):
+            calls.append(a)
+            return {}
+        monkeypatch.setattr(botmod.ai, "profile_business", no_ai)
+        n = len(FakeBot.sent)
+        for u in [cb("consent:yes"), msg("श्याम मसाला"), cb("bt:masala"), cb("own:woman"), cb("area:village")]:
             await s2(u)
-        assert any("अभी आपके पास कौन-सा माल" in t for t in sent_to(OWNER))
+        texts = [str(d.get("text") or "") for e, d in FakeBot.sent[n:]]
+        assert any("अभी आपके पास कौन-सा माल" in t for t in texts)
+        assert any("1/4" in t for t in texts) and any("4/4" in t for t in texts)
+        # the Hisaab bot never asks Grahak questions and never searches for buyers
+        for bad in ("माल कौन खरीदता", "कितनी दूर", "ज़्यादा माल बना", "ग्राहक ढूँढ रहे", "लोकेशन"):
+            assert not any(bad in t for t in texts), bad
+        assert not calls  # no AI profile call: sign-up is instant
+        b = db.get_business(OWNER)
+        assert b["owner_gender"] == "woman" and b["area_type"] == "village" and b["capacity"] is None
         await s2(msg("हल्दी 40 पैकेट, मिर्च 25 पैकेट"))  # opening mode is already on
         await s2(cb("en:save"))
         assert {i["name"] for i in ledger.stock_list(db, OWNER)} == {"हल्दी", "मिर्च"}
         await a2.shutdown()
+
+    asyncio.run(go())
+
+
+def test_hisaab_signup_then_grahak_bot_asks_only_buyer_questions(monkeypatch):
+    db = DB(":memory:")
+    a1, a2 = two_apps(monkeypatch, db)
+
+    async def no_refresh(*a, **k):
+        return {"added": 0}
+    monkeypatch.setattr(botmod.services, "refresh_pool", no_refresh)
+
+    async def go():
+        for a in (a1, a2):
+            await a.initialize()
+        s1 = lambda u: a1.process_update(Update.de_json(u, a1.bot))  # noqa: E731
+        s2 = lambda u: a2.process_update(Update.de_json(u, a2.bot))  # noqa: E731
+        for u in [msg("/start"), cb("consent:yes"), msg("श्याम मसाला"), cb("bt:masala"), cb("own:man"),
+                  cb("area:town")]:
+            await s2(u)
+        assert botmod.services.needs_buyer_setup(db.get_business(OWNER))
+        n = len(FakeBot.sent)
+        await s1(msg("/start"))  # Grahak bot: no consent, name or type again, straight to the buyer questions
+        for u in [msg("हल्दी, मिर्च"), msg("Deoria"), cb("by:done"), cb("rad:25"), cb("cap:some")]:
+            await s1(u)
+        texts = [str(d.get("text") or "") for e, d in FakeBot.sent[n:]]
+        assert any("पहले से जुड़ा" in t for t in texts) and any("1/4" in t for t in texts)
+        assert not any("व्यापार / दुकान / यूनिट का नाम" in t or "काम कौन चलाता" in t for t in texts)
+        b = db.get_business(OWNER)
+        assert b["biz_name"] == "श्याम मसाला" and b["radius_km"] == 25 and b["capacity"] == "some"
+        assert b["owner_gender"] == "man" and b["area_type"] == "town" and b["lat"] is not None
+        assert not botmod.services.needs_buyer_setup(b)
+        n = len(FakeBot.sent)
+        await s2(msg("/start"))  # back in the Hisaab bot nothing is asked again
+        assert any("आपका स्वागत है" in str(d.get("text")) for e, d in FakeBot.sent[n:])
+        for a in (a1, a2):
+            await a.shutdown()
 
     asyncio.run(go())
 
